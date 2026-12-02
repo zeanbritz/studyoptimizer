@@ -12,6 +12,7 @@ from django.db.models import F
 from django.dispatch import receiver
 from django.utils import timezone
 
+from .activity import is_activity_customer, record_visit
 from .models import UserActivity
 
 
@@ -62,10 +63,11 @@ def notify_operator_of_signup(sender, request, user, **kwargs):
 
 @receiver(user_logged_in, dispatch_uid="accounts.track_successful_login")
 def track_successful_login(sender, request, user, **kwargs):
-    """Keep an accurate successful-login count and a matching timeline item."""
-    if not getattr(user, "pk", None):
+    """Keep a customer login count and a matching timeline item."""
+    if not is_activity_customer(user):
         return
 
+    record_visit(user)
     try:
         get_user_model().objects.filter(pk=user.pk).update(
             login_count=F("login_count") + 1,
@@ -84,8 +86,8 @@ def track_successful_login(sender, request, user, **kwargs):
 
 @receiver(user_logged_out, dispatch_uid="accounts.track_successful_logout")
 def track_successful_logout(sender, request, user, **kwargs):
-    """Add a logout marker when Django has an authenticated user to identify."""
-    if not getattr(user, "pk", None):
+    """Add a logout marker for a customer."""
+    if not is_activity_customer(user):
         return
 
     try:

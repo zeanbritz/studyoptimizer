@@ -23,6 +23,12 @@ class User(AbstractUser):
             "Successful logins recorded since activity tracking was enabled."
         ),
     )
+    visit_count = models.PositiveIntegerField(
+        default=0,
+        editable=False,
+        help_text="Recorded visits. Returning after 30 minutes of inactivity starts a new visit.",
+    )
+    last_seen_at = models.DateTimeField("Last seen", null=True, blank=True, editable=False)
 
 
 class UserActivity(models.Model):

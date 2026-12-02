@@ -25,6 +25,9 @@ class UserActivityInline(admin.TabularInline):
     verbose_name = "recent website activity"
     verbose_name_plural = "Recent website activity"
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(user__is_staff=False, user__is_superuser=False)
+
     def has_add_permission(self, request, obj=None):
         return False
 
@@ -39,6 +42,7 @@ class UserAdmin(DjangoUserAdmin):
         "date_joined",
         "last_login",
         "login_count",
+        "visit_count",
         "is_active",
         "is_staff",
     )
@@ -46,7 +50,7 @@ class UserAdmin(DjangoUserAdmin):
     list_filter = ("is_active", "is_staff", "is_superuser", "date_joined")
     search_fields = ("email", "username", "first_name", "last_name")
     ordering = ("-date_joined",)
-    readonly_fields = ("date_joined", "last_login", "login_count", "deleted_at")
+    readonly_fields = ("date_joined", "last_login", "login_count", "visit_count", "last_seen_at", "deleted_at")
     inlines = (UserActivityInline,)
 
     fieldsets = (
@@ -69,7 +73,7 @@ class UserAdmin(DjangoUserAdmin):
         ),
         (
             "Account activity",
-            {"fields": ("date_joined", "last_login", "login_count")},
+            {"fields": ("date_joined", "last_login", "login_count", "visit_count", "last_seen_at")},
         ),
         (
             "StudiGarden access",
@@ -88,6 +92,9 @@ class UserActivityAdmin(admin.ModelAdmin):
     list_select_related = ("user",)
     date_hierarchy = "created_at"
     ordering = ("-created_at", "-pk")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(user__is_staff=False, user__is_superuser=False)
 
     def has_add_permission(self, request):
         return False

@@ -5,6 +5,7 @@ from django.db import DatabaseError
 from django.urls import Resolver404, resolve
 from django.utils import timezone
 
+from .activity import is_activity_customer, record_visit
 from .models import UserActivity
 
 
@@ -99,11 +100,8 @@ class UserActivityMiddleware:
 
     @staticmethod
     def _is_trackable_user(request):
-        user = getattr(request, "user", None)
-        return bool(
-            user
-            and user.is_authenticated
-            and user.is_active
+        return (
+            is_activity_customer(getattr(request, "user", None))
             and not request.path_info.startswith(("/admin/", "/static/", "/media/"))
         )
 
@@ -126,6 +124,14 @@ class UserActivityMiddleware:
         elif request.method == "POST":
             label = STUDY_ACTIVITY_LABELS.get(route_name)
             activity_type = UserActivity.ActivityType.STUDY_ACTION
+
+        browsed_page = (
+            request.method in ("GET", "POST")
+            and 200 <= response.status_code < 300
+            and response.get("Content-Type", "").startswith("text/html")
+        )
+        if label or browsed_page:
+            record_visit(request.user)
 
         if not label:
             return
