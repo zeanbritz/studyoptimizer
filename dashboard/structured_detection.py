@@ -11,7 +11,8 @@ from itertools import combinations
 
 from .pdf_text import (
     CALLOUT, FURNITURE, ORDINAL, QUESTION, SECTION, bullet_text,
-    clean as _clean, is_non_instructional_page, segments as _segments, short_heading,
+    clean as _clean, exercise_context, is_non_instructional_page,
+    segments as _segments, short_heading, taught_heading,
 )
 
 
@@ -34,7 +35,7 @@ ACTION = re.compile(
     r"^(?:add|adjust|analy[sz]e|apply|assess|calculate|check|choose|collect|compare|compute|"
     r"confirm|create|decide|define|determine|divide|estimate|evaluate|find|formulate|gather|"
     r"identify|interpret|list|measure|monitor|multiply|record|research|review|select|"
-    r"specify|subtract|sum|test|use|verify|weigh)\b", re.I,
+    r"specify|subtract|sum|test|use|verify|weigh|borrow|invest)\b", re.I,
 )
 SUBHEADING = re.compile(
     r"^(?:strengths|weaknesses|characteristics|market implications|objectives|uses?|"
@@ -43,8 +44,10 @@ SUBHEADING = re.compile(
 )
 INTERPRETIVE = re.compile(
     r"^(?:therefore,|what matters is|these reduce|trend growth serves as|"
+    r"most commonly used by|we can conclude that|this makes|analysts must|"
     r".{3,90}\b(?:therefore tend to|form the foundation|is intended to be|"
-    r"is typically linked to|is most useful for|depends on whether|result from)\b)", re.I,
+    r"is typically linked to|is most useful for|depends on whether|result from|"
+    r"directly is as difficult|exert strong|seeks the highest|until .{3,70} equalized)\b)", re.I,
 )
 TABLE_FIRST_COLUMNS = {
     "feature", "criterion", "criteria", "type", "component", "approach",
@@ -72,10 +75,11 @@ def _is_boundary(line):
 
 
 def _is_question_page(lines):
-    first = [_clean(line) for line in lines if line.strip()][:5]
-    return (
-        any(re.fullmatch(r"activity\s+\d+", line, re.I) for line in first)
-        and not any(re.search(r"\bsolutions?\b", line, re.I) for line in first)
+    number, solution = exercise_context(lines)
+    return bool(
+        number and not solution
+        and any(re.match(r"^(?:activity|exercise|problem)\s+\d+", _clean(raw), re.I)
+                for raw in lines[:8])
     )
 
 
@@ -290,6 +294,8 @@ def _collect_numbered_steps(lines, start):
     steps = []
     current = None
     expected = None
+    first = ORDINAL.fullmatch(_clean(lines[start]))
+    explicit = bool(first and first.group(1))
     continuation_lines = 0
     index = start
     while index < len(lines):
@@ -308,10 +314,13 @@ def _collect_numbered_steps(lines, start):
                 else:
                     break
             else:
-                if current is None or _is_boundary(line):
+                if (
+                    current is None or _is_boundary(line)
+                    or explicit and re.match(r"^(?:therefore,|we (?:can )?conclude)", line, re.I)
+                ):
                     break
                 continuation_lines += 1
-                if continuation_lines > 3:
+                if continuation_lines > (9 if explicit else 3):
                     break
                 current["description"] = (
                     (current["description"] + " " + line).strip()
@@ -430,12 +439,54 @@ def _table_step_candidate(lines, header_index, page_number):
     )
 
 
-def find_step_candidates(page_text, page_number):
+def _worked_action_steps(lines, normalised, page_number):
+    """Use action headings with supporting work on a solution slide."""
+    headings = []
+    for index, raw in enumerate(lines):
+        line = _clean(raw)
+        question = QUESTION.fullmatch(line)
+        title = taught_heading((question.group(1) or "") if question else line)
+        if title and ACTION.match(title) and not re.search(r"\bcan be\b|:\s+\w", title):
+            headings.append((index, title))
+    if not 2 <= len(headings) <= MAX_ITEMS:
+        return None
+    steps = []
+    for index, (start, title) in enumerate(headings):
+        end = headings[index + 1][0] if index + 1 < len(headings) else len(lines)
+        details = [
+            value for raw in normalised[start + 1:end]
+            if (value := _clean(raw)) and not _is_furniture(value)
+            and not CALLOUT.fullmatch(value)
+        ]
+        if not details:
+            return None
+        steps.append({"text": title[:255], "description": " ".join(details)[:500]})
+    return _candidate(steps[-1]["text"], page_number, steps=steps)
+
+
+def _ordered_actions(lines, page_number):
+    """Recognise tightly linked actions phrased as bullets rather than Step 1/2."""
+    for start, entries, number in _list_runs(lines):
+        if number is not None or len(entries) < 2 or not all(ACTION.match(entry) for entry in entries):
+            continue
+        _, topic, label = _list_context(lines, start)
+        preceding = [_clean(raw) for raw in lines[:start] if raw.strip()]
+        if not topic and len(preceding) > 1:
+            topic = taught_heading(preceding[-2])
+        if not (STEPS_HEADING.fullmatch(label) or re.match(r"^first\b", entries[0], re.I)
+                or re.match(r"^borrow\b", entries[0], re.I) and re.match(r"^invest\b", entries[1], re.I)):
+            continue
+        if topic or label:
+            yield _candidate(topic or label, page_number, steps=[_entry(entry) for entry in entries[:MAX_ITEMS]])
+
+
+def find_step_candidates(page_text, page_number, *, normalised_lines=None):
     """Keep actionable sequences and step tables apart from numbered lists."""
     lines = (page_text or "").splitlines()
     if is_non_instructional_page(lines) or _is_question_page(lines):
         return []
     found = []
+    step_lines = normalised_lines if normalised_lines is not None else lines
     for index, raw in enumerate(lines):
         if _step_table_header(raw):
             table = _table_step_candidate(lines, index, page_number)
@@ -450,7 +501,7 @@ def find_step_candidates(page_text, page_number):
         previous = [_clean(line) for line in lines[:index] if line.strip() and not _is_furniture(line)]
         if number > 1 and previous:
             continue
-        steps = _collect_numbered_steps(lines, index)
+        steps = _collect_numbered_steps(step_lines, index)
         if number > 1:
             if len(steps) >= 2 and all(ACTION.match(step["text"]) for step in steps):
                 found.append(_candidate(
@@ -463,7 +514,7 @@ def find_step_candidates(page_text, page_number):
                 for line in reversed(previous)
                 if (
                     STEPS_HEADING.fullmatch(_strip_section_number(line))
-                    or short_heading(line) and not QUESTION.fullmatch(line)
+                    or taught_heading(line) and not QUESTION.fullmatch(line)
                     or QUESTION.fullmatch(line) and QUESTION.fullmatch(line).group(1)
                 ) and not CALLOUT.fullmatch(line)
             ),
@@ -471,12 +522,23 @@ def find_step_candidates(page_text, page_number):
         )
         if found and any(_step_table_header(line) for line in lines[:index]):
             continue
-        if title == "Worked procedure" or title.casefold().startswith("using "):
+        if steps and (asset := re.match(r"^for ([^,]+), (?:a |the )?model\b", title, re.I)):
+            title = f"{asset.group(1).capitalize()}: {steps[-1]['text']}"
+        elif title == "Worked procedure" or title.casefold().startswith("using "):
             title = steps[-1]["text"] if steps else title
         if _sequence_is_procedure(
             [step["text"] for step in steps], title, explicit_labels=bool(first.group(1)),
         ):
             found.append(_candidate(title, page_number, steps=steps))
+    _, solution = exercise_context(lines)
+    if solution and not found:
+        worked = _worked_action_steps(lines, step_lines, page_number)
+        if worked:
+            found.append(worked)
+        elif inferred := _ranked_outcome_steps(lines, page_number):
+            found.append(inferred)
+    if not solution:
+        found.extend(_ordered_actions(lines, page_number))
     return found
 
 
@@ -492,7 +554,7 @@ def _note_body(lines, start, initial=""):
             break
         if (
             content and line[0].isupper() and short_heading(line)
-            and not bullet_text(line) and not content[-1].endswith(("→", ","))
+            and not bullet_text(line) and not content[-1].endswith(("→", ",", ":"))
         ):
             break
         content.append(line)
@@ -508,6 +570,7 @@ def find_note_candidates(page_text, page_number):
         return []
     found = []
     current_topic, local_topic = "", ""
+    _, solution = exercise_context(lines)
     grouped = {}
     previous = ""
     for index, raw in enumerate(lines):
@@ -523,7 +586,12 @@ def find_note_candidates(page_text, page_number):
         if match:
             label = match.group("label").replace(";", ":")
             body = _note_body(lines, index + 1, match.group("body") or "")
-            if len(body) < 20:
+            if label.casefold() == "important data issue" and body.endswith("Smoothed"):
+                effects = next((i for i in range(index + 1, min(len(lines), index + 8))
+                                if _clean(lines[i]).casefold() == "result:"), None)
+                if effects is not None and (result := _indented_list(lines, effects)):
+                    body = f"{body}. Effects: {' '.join(result)}"
+            if len(body) < 20 or body.endswith(":"):
                 continue
             if current_topic and label.casefold() in {"tl:dr", "tldr", "interpretation", "exam trap"}:
                 grouped.setdefault(current_topic, []).append(f"{label}: {body}")
@@ -535,9 +603,12 @@ def find_note_candidates(page_text, page_number):
             content = _note_body(lines, index + 1, bullet_text(line) or line)
             if len(content) >= 20:
                 title = local_topic or current_topic or "Takeaway"
+                if solution and (result := re.match(r"^therefore,\s*(.{5,90}?)\s*=", content, re.I)):
+                    title = result.group(1).strip().capitalize()
                 found.append(_candidate(title, page_number, content=content))
-        elif short_heading(line) and not _is_boundary(line) and not ORDINAL.fullmatch(line):
-            local_topic = line
+        elif not _is_boundary(line) and (topic := taught_heading(line)):
+            if not re.match(r"^questions?\s*\d+", topic, re.I):
+                local_topic = topic
     for topic, parts in grouped.items():
         found.append(_candidate(f"{topic} notes", page_number, content="\n\n".join(parts)))
     return found
@@ -730,12 +801,199 @@ def _outcome_comparisons(lines, header_index, page_number):
     ]
 
 
+def _pairs(title, entries, page_number):
+    """The comparison editor stores two columns per card."""
+    for left, right in combinations(entries, 2):
+        labels = [label for label in left[1] if label in right[1]]
+        if not labels:
+            continue
+        yield _candidate(
+            f"{title}: {left[0]} vs {right[0]}", page_number, columns=[left[0][:255], right[0][:255]],
+            rows=[{"name": label[:255], "cells": [left[1][label][:2000], right[1][label][:2000]]} for label in labels],
+        )
+
+
+def _named_heading(line):
+    name = taught_heading(line)
+    if name and name.casefold() not in {"usually", "typically", "mainly", "examples", "results"} and all(not word[0].islower() or word.casefold() in {"and", "of", "to", "in", "the", "for", "vs"}
+                    for word in re.findall(r"[A-Za-z][\w/-]*", name)):
+        return name
+    return ""
+
+
+def _paragraph(lines, start):
+    content = []
+    for raw in lines[start:start + 9]:
+        line = _clean(raw)
+        if not line:
+            if content:
+                break
+            continue
+        if _named_heading(line) or CALLOUT.fullmatch(line) or _is_furniture(line):
+            break
+        content.append(line)
+    return " ".join(content)[:2000]
+
+
+def _text_comparisons(lines, page_number):
+    compact = [_clean(raw) for raw in lines if raw.strip()]
+    qualifiers = {
+        "linked to": "Drivers", "advantages": "Advantages", "advantage": "Advantages",
+        "benefits": "Advantages", "disadvantages": "Limitations", "disadvantage": "Limitations",
+        "weaknesses": "Limitations", "limitations": "Limitations", "problems": "Limitations",
+    }
+    grouped = {}
+    for i, line in enumerate(compact[:-1]):
+        names = re.split(r"\s+(?:versus|vs\.?)\s+", line.rstrip(":"), maxsplit=1, flags=re.I)
+        if len(names) == 2 and all(taught_heading(name) for name in names):
+            chosen = []
+            for name in names:
+                start = next((j for j in range(i + 1, min(len(compact), i + 18))
+                              if compact[j].casefold() == name.casefold()), None)
+                if start is not None and (body := _paragraph(compact, start + 1)):
+                    chosen.append((name, {"Explanation": body}))
+            if len(chosen) == 2:
+                yield _candidate(line, page_number, columns=[name[:255] for name in names], rows=[
+                    {"name": "Explanation", "cells": [item[1]["Explanation"] for item in chosen]},
+                ])
+        if line.casefold() in {"short-term", "short term"}:
+            other = next((j for j in range(i + 2, min(len(compact), i + 6))
+                          if compact[j].casefold() in {"long-term", "long term"}), None)
+            previous = _named_heading(compact[i - 1]) if i else ""
+            if other is not None and previous:
+                bodies = [_paragraph(compact, j + 1) for j in (i, other)]
+                if all(bodies):
+                    yield _candidate(
+                        f"{previous}: {line} vs {compact[other]}", page_number,
+                        columns=[line, compact[other]],
+                        rows=[{"name": "Forecasting use", "cells": bodies}],
+                    )
+        key = qualifiers.get(line.rstrip(":").casefold())
+        if not key:
+            continue
+        heading = next((
+            heading for previous in reversed(compact[max(0, i - 8):i])
+            if (heading := _named_heading(previous)) and heading.rstrip(":").casefold() not in qualifiers
+        ), "")
+        value = _paragraph(compact, i + 1)
+        if heading and value:
+            grouped.setdefault(heading, {})[key] = value
+
+    title = SECTION.fullmatch(compact[0]) if compact else None
+    if len(grouped) >= 2:
+        yield from _pairs(title.group(1) if title else "Comparison", list(grouped.items())[:6], page_number)
+
+
+PERIOD_HEADER = re.compile(r"^(?:.*\bhistorical|current|(?:capital market )?expectations|forecast(?:s)?|projected)$", re.I)
+VALUE_END = re.compile(r"(?P<value>[−–+\-]?\d+(?:[.,]\d+)?\s*(?:%|×|bp))\s*$", re.I)
+
+
+def _metric_name(label):
+    label = re.sub(r"\s*\([^)]*\)", "", label)
+    label = re.sub(r"\b(?:average|annual|current|expected|year.over.year|equity market|dividend)\s+", "", label, flags=re.I)
+    label = re.sub(r"^\d+.year\s+(?=government)", "", label, flags=re.I)
+    label = _clean(label).strip(" :").capitalize()
+    return {"Inflation": "Inflation rate", "P/e": "P/E"}.get(label, label)
+
+
+def _period_comparisons(lines, page_number):
+    """Read parallel historical, current and forecast columns with matching metrics."""
+    for index, raw in enumerate(lines):
+        headers = _segments(raw)
+        if not 2 <= len(headers) <= 4 or not all(PERIOD_HEADER.fullmatch(name) for _, name in headers):
+            continue
+        starts = [position for position, _ in headers[1:]]
+        metrics = [{} for _ in headers]
+        pending = [""] * len(headers)
+        for raw in lines[index + 1:index + 34]:
+            if not raw.strip():
+                continue
+            if _is_boundary(_clean(raw)) and len(_segments(raw)) < 2:
+                break
+            for j, text in enumerate(_comparison_cells(raw, starts)):
+                if not text:
+                    continue
+                pending[j] = f"{pending[j]} {text}".strip()
+                match = VALUE_END.search(pending[j])
+                if match and ":" in pending[j][:match.start()]:
+                    key = _metric_name(pending[j][:match.start()])
+                    if key:
+                        metrics[j][key] = match["value"]
+                    pending[j] = ""
+                elif len(pending[j]) > 140:
+                    pending[j] = ""
+        for item in _pairs("Market data", [(name, values) for (_, name), values in zip(headers, metrics)], page_number):
+            if len(item["rows"]) >= 2:
+                yield item
+
+
+def _worked_outcome_comparisons(lines, page_number):
+    _, solution = exercise_context(lines)
+    if not solution:
+        return
+    named_outcomes = {}
+    heading = ""
+    for raw in lines:
+        line = re.sub(r"^therefore,\s*", "", _clean(raw), flags=re.I)
+        if re.match(r"^calculate .+\bof each\b", line, re.I):
+            heading = re.split(r"\bof each\b", line, flags=re.I)[0].removeprefix("Calculate ").removeprefix("the ").strip()
+        result = VALUE_END.search(line)
+        if not result or "=" not in line:
+            continue
+        label = line.split("=", 1)[0].strip()
+        named = re.fullmatch(r"(.{5,100}?)\s+((?:expected|observed|estimated)\s+.+)", label, re.I)
+        if named and re.fullmatch(r"(?:expected|observed|estimated)\s+(?:risk premium|return|cost|yield|value)", named[2], re.I):
+            label, metric = named.groups()
+        elif heading and line.count("=") > 1 and len(label.split()) >= 3 and re.search(r"[A-Za-z]{3}", label):
+            metric = heading
+        else:
+            continue
+        if not any(char in label for char in "():=+*") and not re.match(r"^\d+\.", label):
+            metric = metric.capitalize()
+            named_outcomes.setdefault(metric, {})[label[:255]] = {metric: result["value"]}
+    for metric, entries in named_outcomes.items():
+        if len(entries) >= 2:
+            yield from _pairs(metric, list(entries.items())[:6], page_number)
+
+
+def _ranked_outcome_steps(lines, page_number):
+    outcomes = list(_worked_outcome_comparisons(lines, page_number))
+    if not outcomes:
+        return None
+    entities = {}
+    metric = outcomes[0]["rows"][0]["name"]
+    for item in outcomes:
+        row = item["rows"][0]
+        if row["name"] == metric:
+            entities.update(zip(item["columns"], row["cells"]))
+    if len(entities) < 3:
+        return None
+    for index, raw in enumerate(lines):
+        line = _clean(raw)
+        if not re.search(r"\b(?:highest|lowest|greatest|smallest)\b", line, re.I):
+            continue
+        # Use the slide's stated selection rule and require it to name one of
+        # the entities whose outcome was explicitly printed.
+        explanation = _note_body(lines, index + 1, line)
+        if any(name.casefold() in explanation.casefold() for name in entities):
+            values = "; ".join(f"{name}: {value}" for name, value in entities.items())
+            return _candidate(f"Compare {metric.lower()}", page_number, steps=[
+                {"text": f"Calculate {metric.lower()} for each option", "description": values[:500]},
+                {"text": "Compare the results using the stated criterion", "description": explanation[:500]},
+            ])
+    return None
+
+
 def find_comparison_candidates(layout_text, page_number):
     """Find aligned three-column tables and paired 'versus' explanations."""
     lines = (layout_text or "").splitlines()
-    if is_non_instructional_page(lines) or _is_question_page(lines):
+    if is_non_instructional_page(lines):
         return []
-    found = []
+    found = list(_period_comparisons(lines, page_number))
+    if _is_question_page(lines):
+        return found
+    found.extend(_text_comparisons(lines, page_number))
+    found.extend(_worked_outcome_comparisons(lines, page_number))
     for index in range(len(lines)):
         table = _table_candidate(lines, index, page_number)
         if table:

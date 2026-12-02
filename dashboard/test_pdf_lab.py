@@ -106,6 +106,24 @@ class DefinitionDetectionTests(SimpleTestCase):
         )
         self.assertEqual([candidate["term"] for candidate in candidates], ["Gravity Bias"])
 
+    def test_taught_headings_and_worked_inputs_stay_distinct(self):
+        lessons = (
+            "6.1 Term Premium\n"
+            "Compensation for holding long-duration bonds.\n"
+            "Credit Premium\n"
+            "Compensation for default risk.\n"
+            "Conclusion:\n"
+            "• Expected total risk premium: 1.10% (110 bp)\n"
+        )
+        candidates = find_definition_candidates(lessons, 11)
+        self.assertEqual([item["term"] for item in candidates], ["Term Premium", "Credit Premium"])
+        exercise = (
+            "Activity 02\nQuestion 2\n"
+            "Historical                    Current                   Expectations\n"
+            "Average inflation: 2.3%       Current inflation: 2%      Expected inflation: 1.9%"
+        )
+        self.assertEqual(find_definition_candidates(exercise, 12), [])
+
 
 class FormulaDetectionTests(SimpleTestCase):
     def test_short_equations_are_editable(self):
@@ -178,6 +196,28 @@ class FormulaDetectionTests(SimpleTestCase):
             [item["value"] for item in candidates[0]["structure"]],
             ["s", "=", "v", "t"],
         )
+
+    def test_stacked_fraction_uses_denominator_and_skips_worked_substitution(self):
+        numerator = "     Cap Rate    =  Net Operating Income (NOI)"
+        below = "                           Property Value"
+        candidates = find_formula_candidates(
+            f"Solution\nQuestion 1\n{numerator}\n{below}\nE(R) = 3.8 + 4.8 + 6.1 = 14.7", 6,
+        )
+        self.assertEqual([item["equation"] for item in candidates], [
+            "Cap Rate = (Net Operating Income (NOI)) / (Property Value)",
+        ])
+        self.assertIn("/", [part["value"] for part in candidates[0]["structure"]])
+
+    def test_worked_mean_keeps_the_division_visible_in_the_general_formula(self):
+        text = (
+            "Solution\nQuestion 2\nCalculate the Expected Return of the Equal-Weighted Portfolio\n"
+            "E(R   ) =  3.8 +  4.8  +  6.1  =  4.9%\n"
+            "    p              3"
+        )
+        candidates = find_formula_candidates(text, 9)
+        self.assertEqual([option["equation"] for option in candidates], [
+            "Equal-Weighted Portfolio Return = Sum of Asset Returns / Number of Investments",
+        ])
 
 
 class StructuredDetectionTests(SimpleTestCase):
@@ -369,6 +409,40 @@ class StructuredDetectionTests(SimpleTestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0]["columns"], ["Reaction speed", "Dissolved gas"])
         self.assertEqual(result[0]["rows"][0]["cells"], ["Increases", "Decreases"])
+
+    def test_decimals_and_equations_do_not_interrupt_worked_steps(self):
+        source = (
+            "Solution\nQuestion 4\n"
+            "Step 1: Calculate the cap rate change\n"
+            "Current cap rate = 5.7%\n"
+            "Expected cap rate = 5.5%\n"
+            "                  5.7%\n"
+            "                  14.5\n"
+            "Step 2: Calculate the expected return\n"
+            "Expected Return = 11.71%\n"
+        )
+        result = find_step_candidates(source, 20)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(
+            [step["text"] for step in result[0]["steps"]],
+            ["Calculate the cap rate change", "Calculate the expected return"],
+        )
+
+    def test_comparison_can_read_named_prose_sections(self):
+        text = (
+            "Export Flows vs Capital Flows\n"
+            "Export Flows\n"
+            "Usually change gradually over several periods.\n"
+            "Capital Flows\n"
+            "Usually:\n"
+            "    Move more quickly.\n"
+            "    React to rate changes."
+        )
+        items = find_comparison_candidates(text, 11)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["columns"], ["Export Flows", "Capital Flows"])
+        self.assertEqual(items[0]["rows"][0]["cells"][0], "Usually change gradually over several periods.")
+        self.assertIn("React to rate changes.", items[0]["rows"][0]["cells"][1])
 
 
 class PdfImageOcrLimitTests(SimpleTestCase):
@@ -564,6 +638,33 @@ class DefinitionPdfLabTests(TestCase):
         self.assertContains(response, "Photosynthesis")
         self.assertEqual(KnowledgeUnit.objects.count(), 0)
         self.assertEqual(Definition.objects.count(), 0)
+
+    def test_worked_answer_with_conflicting_inputs_is_excluded(self):
+        upload = self.pdf_upload([
+            [
+                "Activity 02", "Question 4",
+                "Expected cap rate at the end of the period                12.0%",
+            ],
+            [
+                "Solution", "Question 4",
+                "Step 1: Calculate the cap rate change",
+                "Expected cap rate = 5.5%",
+                "Step 2: Calculate the expected return",
+                "Expected return = 11.71%",
+                "Therefore, the expected return is approximately 11.71%.",
+            ],
+        ])
+        response = self.client.post(self.url, {
+            "pdf_file": upload, "start_page": 1, "pages_to_scan": 2,
+        })
+        self.assertContains(response, "The worked answer was skipped.")
+        scan = response.context["scan"]
+        self.assertEqual(len(scan["input_mismatches"]), 1)
+        self.assertEqual(scan["input_mismatches"][0]["prompt_value"], "12.0%")
+        self.assertEqual(scan["input_mismatches"][0]["solution_value"], "5.5%")
+        self.assertEqual(scan["note_candidates"], [])
+        self.assertEqual(len(scan["step_candidates"]), 1)
+        self.assertTrue(all(not step["description"] for step in scan["step_candidates"][0]["steps"]))
 
     def test_can_scan_later_page_range(self):
         upload = self.pdf_upload([

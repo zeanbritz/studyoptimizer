@@ -165,6 +165,13 @@
                     <span class="metric"><strong>{{ scan.pages_scanned }}</strong> pages scanned</span>
                     {% if scan.image_pages %}<span class="metric"><strong>{{ scan.images_checked }}</strong> images checked</span>{% endif %}
                 </div>
+                {% for mismatch in scan.input_mismatches %}
+                    <p class="notice">
+                        Check {{ mismatch.label|lower }}. The question on PDF page {{ mismatch.prompt_page }} gives
+                        {{ mismatch.prompt_value }} and the solution on page {{ mismatch.solution_page }} uses
+                        {{ mismatch.solution_value }}. The worked answer was skipped.
+                    </p>
+                {% endfor %}
                 {% if scan.image_ocr_unavailable %}
                     <p class="notice">This PDF contains images, but image text recognition is unavailable on this server. Selectable text was still checked.</p>
                 {% endif %}

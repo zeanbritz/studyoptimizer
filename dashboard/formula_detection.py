@@ -4,9 +4,13 @@ The editable structure preserves multi-word quantities and mathematical symbols.
 """
 
 import re
+import unicodedata
 from uuid import uuid4
 
-from .pdf_text import bullet_text, is_non_instructional_page
+from .pdf_text import (
+    NUMBERED_HEADING, bullet_text, clean, exercise_context,
+    is_non_instructional_page, taught_heading,
+)
 
 
 COMMA_LINKED_VARIABLE = r"[^\W\d][\w]*(?:\s*,\s*[^\W\d][\w]*)+"
@@ -21,11 +25,11 @@ PASTE_TOKEN = re.compile(
 FUNCTIONS = {"exp", "ln", "log", "sin", "cos", "tan", "sqrt"}
 HEADING = re.compile(r"^[A-Z][A-Z ]{2,39}$")
 PROSE_MARKER = re.compile(r"\b(?:where|because|which|when|therefore|is|are)\b", re.I)
-SPACED_FUNCTION_LHS = re.compile(r"^[^\W\d][\w]*\([^()]*\)$", re.UNICODE)
+SPACED_FUNCTION_LHS = re.compile(r"^%?[^\W\d][\w]*\([^()]*\)$", re.UNICODE)
 # A quantity name such as "Expected Equity Return" must stay one editor part.
 QUANTITY = re.compile(
-    r"(?:[^\W\d]\w*|[A-Z]+/[A-Z]+)"
-    r"(?:\s+(?:[^\W\d]\w*|[A-Z]+/[A-Z]+)){1,7}$"
+    r"(?:[^\W\d]\w*(?:-[^\W\d]\w*)*|[A-Z]+/[A-Z]+)"
+    r"(?:\s+(?:[^\W\d]\w*(?:-[^\W\d]\w*)*|[A-Z]+/[A-Z]+)){1,7}$"
 )
 QUANTITY_CONNECTORS = {"in", "of", "per", "to", "for", "on", "and"}
 QUANTITY_STOP_WORDS = {
@@ -45,12 +49,129 @@ SUPERSCRIPT_CHARACTERS = str.maketrans({
 })
 
 
-def _normalise_equation(equation):
+MATH_ROW = re.compile(r"^\s*(?P<left>[^=]+)=\s*(?P<top>[^=]+?)(?:\s*=\s*[^=]+)*\s*$")
+INLINE_PRODUCT = re.compile(
+    r"\b(?:using|use)\s+(?:the|this)\s+formula\s+(?P<left>[^\W\d]\w{2,})\s*="
+    r"\s*(?P<first>[^\W\d])\s{2,}(?P<second>[^\W\d])\s{2,}"
+    r"(?P<top>[^\W\d]\w*)\s{2,}(?:we|to)\s", re.I,
+)
+RELATIVE_INPUT = re.compile(
+    r"^(?P<label>(?:current|initial|previous|old|expected|ending|new|final)\s+[^=;]{1,42})"
+    r"\s*=\s*(?P<value>\d+(?:\.\d+)?%?)$", re.I,
+)
+NAMES_WITH_UNIT = re.compile(r"\s*\(%\)(?=\s*(?:=|\+|$))")
+
+
+def _inline_product_fraction(raw, below):
+    """Read an inline math product whose indices and denominator share a lower row."""
+    product = INLINE_PRODUCT.search(raw)
+    if not product:
+        return ""
+    tokens = list(re.finditer(r"\S+", below))
+    if len(tokens) != 4 or raw.index("=") <= tokens[0].start():
+        return ""
+    if any(
+        not re.fullmatch(r"[^\W\d]\w*(?:,[^\W\d]\w*)?", token.group())
+        for token in tokens
+    ) or any(
+        abs(product.start(name) - token.start()) > 4
+        for name, token in zip(("first", "second", "top"), tokens[1:])
+    ):
+        return ""
+    label = product["left"]
+    if not label[-1].isupper():
+        return ""
+    index, first_index, second_index, bottom = (token.group() for token in tokens)
     return (
+        f"{label[:-1]}_{index}^{label[-1]} = {product['first']}_{first_index} * "
+        f"{product['second']}_{second_index} * ({product['top']} / {bottom})"
+    )
+
+
+def _stacked_fraction(raw, below):
+    match = MATH_ROW.fullmatch(raw)
+    if not match or ";" in raw:
+        return ""
+    left = clean(match["left"])
+    if left[0:1].isdigit() or ":" in left:
+        return ""
+    indexed = re.fullmatch(r"\s+([a-z])\s{2,}(\d+(?:\.\d+)?)\s*", below)
+    if indexed and indexed.start(1) < raw.index("=") and re.search(r"\w\s*\)$", left):
+        # In E(R_p), a typeset index can sit on the same extraction row as
+        # the denominator. It belongs to the left-hand side.
+        left = f"{left[:-1].rstrip()}_{indexed[1]})"
+        below = " " * indexed.start(2) + indexed[2]
+    denominator = clean(below)
+    # The denominator must sit below the numerator, away from the page's
+    # text margin. An ordinary next paragraph must not become a divisor.
+    if (
+        not denominator or any(char in denominator for char in "=;:")
+        or len(denominator) > 70
+    ):
+        return ""
+    first = len(below) - len(below.lstrip())
+    top = clean(match["top"])
+    top_start = raw.index("=") + 1
+    top_start += len(raw[top_start:]) - len(raw[top_start:].lstrip())
+    top_end = match.end("top")
+    bottom_center = first + len(below.rstrip().lstrip()) / 2
+    top_center = (top_start + top_end) / 2
+    if (
+        first < max(3, top_start - 1) or first + len(below.strip()) > top_end + 2
+        or abs(top_center - bottom_center) > max(2, (top_end - top_start) * 0.24)
+    ):
+        return ""
+    if not (NUMERIC_WORKING.fullmatch(_normalise_equation(denominator)) or _is_quantity(denominator)
+            or re.fullmatch(r"[^\W\d]\w{0,15}", denominator)):
+        return ""
+    return f"{left} = ({top}) / ({denominator})"
+
+
+def _relative_change(equation, recent_lines):
+    """Generalise a displayed relative change when its two inputs were named."""
+    match = re.fullmatch(
+        r"([^=]+)=\s*\((\d+(?:\.\d+)?%?)\s*-\s*(\d+(?:\.\d+)?%?)\)\s*/\s*\((\d+(?:\.\d+)?%?)\)",
+        _normalise_equation(equation),
+    )
+    if not match or match[3] != match[4] or match[2] == match[3]:
+        return ""
+    values = {}
+    for line in recent_lines:
+        for part in clean(line).split(";"):
+            if reading := RELATIVE_INPUT.fullmatch(part.strip()):
+                values.setdefault(reading["value"], set()).add(reading["label"].strip())
+    if any(len(values.get(number, ())) != 1 for number in (match[2], match[3])):
+        return ""
+    new, old = (next(iter(values[number])) for number in (match[2], match[3]))
+    label = match[1].strip()
+    if label.count("(") == label.count(")") + 1:
+        label += ")"
+    return f"{label} = ({new} - {old}) / {old}"
+
+
+def layout_equations(page_text):
+    """Return editable candidates and a copy of the layout with recognised fractions joined."""
+    lines = (page_text or "").splitlines()
+    output = list(lines)
+    additional = {}
+    for index, raw in enumerate(lines[:-1]):
+        below = lines[index + 1]
+        if "=" not in raw or not below.strip():
+            continue
+        joined = _inline_product_fraction(raw, below) or _stacked_fraction(raw, below)
+        if not joined:
+            continue
+        output[index] = additional[index] = _relative_change(joined, lines[max(0, index - 5):index]) or joined
+        output[index + 1] = ""
+    return output, additional
+
+
+def _normalise_equation(equation):
+    return unicodedata.normalize("NFKC", (
         equation.replace("−", "-").replace("–", "-")
         .replace("×", "*").replace("÷", "/").strip()
         .translate(SUPERSCRIPT_CHARACTERS)
-    )
+    ))
 
 
 def _formula_element(value):
@@ -84,7 +205,9 @@ def _is_quantity(text):
 def _equation_tokens(part):
     tokens = []
     # Leave compact letter/letter notation intact inside named quantities.
+    part = re.sub(r"(?<=[A-Za-z]{2})-(?=[A-Za-z]{2})", "\u2011", part)
     for fragment in re.split(r"([+\-*^()|<>{}\[\]$%~≠]|(?<![A-Z])\/|\/(?![A-Z]))", part):
+        fragment = fragment.replace("\u2011", "-")
         fragment = " ".join(fragment.split())
         if not fragment:
             continue
@@ -122,7 +245,14 @@ def equation_to_structure(equation):
     ):
         raise ValueError("This equation needs manual entry in the formula editor.")
     tokens = [*_equation_tokens(lhs), "=", *_equation_tokens(rhs)]
-    if len(tokens) > 40 or any(len(value) > 50 for value in tokens):
+    bracket_pairs = {")": "(", "]": "[", "}": "{"}
+    brackets = []
+    for token in tokens:
+        if token in bracket_pairs.values():
+            brackets.append(token)
+        elif token in bracket_pairs and (not brackets or brackets.pop() != bracket_pairs[token]):
+            raise ValueError("This equation has incomplete brackets.")
+    if brackets or len(tokens) > 40 or any(len(value) > 50 for value in tokens):
         raise ValueError("This equation needs manual entry in the formula editor.")
     return [_formula_element(value) for value in tokens]
 
@@ -178,18 +308,41 @@ def pasted_equation_to_structure(equation):
     return {"structure": structure, "message": message, "partial": partial}
 
 
+def _worked_mean(equation, heading):
+    if not re.search(r"\b(?:equal[ -]weighted|average)\b", heading, re.I):
+        return ""
+    match = re.fullmatch(r"[^=]+=\s*\(([\d.+\s%]+)\)\s*/\s*\((\d+)\)", equation)
+    if not match:
+        return ""
+    values = [value.strip() for value in match[1].split("+")]
+    if len(values) < 2 or len(values) != int(match[2]):
+        return ""
+    if re.search(r"\brisk premiums?\b", heading, re.I):
+        return "Mean Risk Premium = Sum of Risk Premiums / Number of Investments"
+    if re.search(r"\breturns?\b", heading, re.I):
+        return "Equal-Weighted Portfolio Return = Sum of Asset Returns / Number of Investments"
+    return ""
+
+
 def find_formula_candidates(page_text, page_number):
     """Find editable formula suggestions; never write to the database."""
-    lines = (page_text or "").splitlines()
+    lines, restored = layout_equations(page_text)
     if is_non_instructional_page(lines):
         return []
     candidates = []
+    _, solution = exercise_context(lines)
     heading = None
+    local_heading = ""
+    previous = ""
     step_title = ""
-    for raw_line in lines:
-        line = " ".join(raw_line.split()).strip()
+    for index, raw_line in enumerate(lines):
+        line = clean(raw_line)
+        line = NAMES_WITH_UNIT.sub("", line)
         if not line:
             continue
+        context, previous = previous, line
+        if solution and index in restored:
+            line = _worked_mean(line, context) or line
         if HEADING.fullmatch(line):
             heading = line.title()
             continue
@@ -198,6 +351,19 @@ def find_formula_candidates(page_text, page_number):
             step_title = step.group(1)
             continue
         line = bullet_text(line) or line
+        if "=" not in line and (label := NUMBERED_HEADING.fullmatch(context)):
+            terms = re.split(r"\s+[+−–*/-]\s+", line)
+            if len(terms) >= 2 and all(_is_quantity(term.strip()) for term in terms):
+                line = f"{label[1]} = {line}"
+        if "=" not in line and (topic := taught_heading(line)):
+            if len(topic.split()) > 1 and not re.match(
+                r"^(?:for |using |expected .+ is expressed as|therefore|since )", topic, re.I,
+            ):
+                local_heading = topic
+        if line.casefold().endswith(" equals:"):
+            following = clean(lines[index + 1]) if index + 1 < len(lines) else ""
+            if _is_quantity(following):
+                line = f"{line[:-8]} = {following}"
         equality = VERBAL_EQUALITY.fullmatch(line)
         if equality:
             line = f"{equality.group(1)} = {equality.group(2)}"
@@ -210,7 +376,10 @@ def find_formula_candidates(page_text, page_number):
                 segment = f"{parts[0]} = {parts[1]}"
             if (parts[0] != "0" and NUMERIC_WORKING.fullmatch(parts[0])) or (
                 len(parts) > 1 and NUMERIC_WORKING.fullmatch(parts[1])
-                and (len(parts[0].split()) > 1 or re.search(r"[%/]", parts[0]))
+                and (
+                    solution or len(parts[0].split()) > 1 or re.search(r"[%/()]", parts[0])
+                    or re.search(r"\d\s*[-+*/]\s*\d", parts[1])
+                )
             ):
                 continue
             try:
@@ -226,6 +395,12 @@ def find_formula_candidates(page_text, page_number):
         for equation, structure in equations:
             lhs = equation.split("=", 1)[0].strip()
             title = f"{heading} ({lhs})" if heading else f"{lhs} equation"
+            if lhs.casefold() == "expected return" and context.casefold().startswith("for real estate,"):
+                title = "Real estate expected return"
+            elif index in restored and step_title:
+                title = step_title
+            elif lhs.casefold() in {"expected return", "e(r)"} and local_heading:
+                title = f"{local_heading} ({lhs})"
             if step_title and re.search(r"\bexcluding\b", step_title, re.I):
                 title = step_title
             candidates.append({

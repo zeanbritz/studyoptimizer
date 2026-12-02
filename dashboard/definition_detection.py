@@ -3,7 +3,8 @@
 import re
 
 from .pdf_text import (
-    CALLOUT, METADATA, ORDINAL, bullet_text, is_non_instructional_page, segments, short_heading,
+    CALLOUT, METADATA, ORDINAL, bullet_text, exercise_context,
+    is_non_instructional_page, segments, short_heading, taught_heading,
 )
 
 
@@ -12,7 +13,7 @@ COLON = re.compile(r"^(?P<term>.{2,85}?)\s*:\s*(?P<body>.{15,})$")
 DASH = re.compile(r"^(?P<term>.{2,85}?)\s+[\u2013\u2014-]\s+(?P<body>.{15,})$")
 SENTENCE = re.compile(
     r"^(?P<term>[A-Z][\w'()/-]*(?:\s+[\w'()/-]+){0,5}?)\s+"
-    r"(?P<link>is|are|means|refers\s+to|describes|measures)\s+(?P<body>.+)$"
+    r"(?P<link>is|are|means|refers\s+to|describes|measures|estimates?|incorporates?)\s+(?P<body>.+)$"
 )
 SECTION = re.compile(r"^(definitions|glossary|key terms|key vocabulary)\s*:?$", re.I)
 OTHER_SECTION = re.compile(
@@ -32,13 +33,14 @@ DEFINITION_PREDICATE = re.compile(
     r"difference|ratio|total|sum|weighted|method|practice|ability|fraction|price|"
     r"degree|return|result|distance|attractive|portion|risk|spread)|a|an|"
     r"(?:(?:economic|statistical) )?forecasts?|expectations|estimates|"
-    r"defined as|calculated as|used to measure)\b", re.I,
+    r"the most commonly (?:quoted|used)|defined as|calculated as|used to measure)\b", re.I,
 )
 GLOSS = re.compile(r"^(?:a |an |the |relying |preferring |seeking |overestimating |"
                    r"being |overweighting |compensation |consistency )", re.I)
 TOPIC_LABEL = re.compile(r"^(?:characteristics|strengths|weaknesses|examples|uses|"
                          r"tracks|formula|summary|objectives|challenges|benefits|"
-                         r"advantages|limitations|market implications|risks)$", re.I)
+                         r"advantages|limitations|market implications|risks|formula|the discount rate|"
+                         r"result|example|solution|short-term|long-term|summary table)$", re.I)
 INLINE_CONTEXT = re.compile(r"^(?:what (?:is|are)|how does|why is)\b", re.I)
 PARENTHETICAL_GLOSS = re.compile(r"^([^()]{3,80})\s+\(([^()]{10,})\)\s*[.]?$")
 LIST_DEFINITION = re.compile(
@@ -179,12 +181,54 @@ def _valid_term(term):
     )
 
 
+NUMERIC_VALUE = re.compile(r"^[\s(\[−–+\-]*[$€£]?\d+(?:[.,]\d+)?\s*(?:%|bps?\b|basis points?\b|[x×])", re.I)
+HEADING_EXPLANATION = re.compile(
+    r"^(?:compensation for|most commonly quoted|expected returns? (?:driven|determined|constructed)|"
+    r"extends\b|change in |(?:models?|estimates?|measures?|uses?|captures?|aims? to)\b|"
+    r"(?:the |an? )?(?:process|method|measure|amount|rate|ratio|risk|tendency) (?:of|for|that|used))",
+    re.I,
+)
+TERM_SUFFIX = re.compile(
+    r"\b(?:models?|methods?|approach|estimation|estimators?|clustering|smoothing|premium|risks?|"
+    r"spreads?|theory|rate|yield|flows?|matrix|trade|persistence|sustainability|overshooting|"
+    r"mean|growth|returns?)\b", re.I,
+)
+COMPOSITION = re.compile(r"^(?:combines|consists of|is made up of|linked to|driven by):$", re.I)
+
+
+def _term_heading(line):
+    label = taught_heading(line)
+    return label if label and TERM_SUFFIX.search(label) and _valid_term(label) else ""
+
+
+def _data_row(raw):
+    return len(segments(raw)) >= 2 and (
+        len(re.findall(r"\d+(?:[.,]\d+)?\s*(?:%|bps?\b|[×])", raw, re.I)) >= 2
+        or bool(re.search(r"\s{8,}\S.*:\s*\d", raw))
+    )
+
+
+def _supporting_bullets(lines, start):
+    items = []
+    for marked, value in lines[start:start + 8]:
+        if not value:
+            if items:
+                break
+            continue
+        if not bullet_text(marked) or value.endswith(":") or NUMERIC_VALUE.match(value):
+            break
+        items.append(value.rstrip("."))
+    return items
+
+
 def _valid_definition(body):
     return (
         12 <= len(body) <= 1200
         and len(body.split()) >= 3
         and not re.search(r"[=→]", body)
         and not METADATA.match(body)
+        and not NUMERIC_VALUE.match(body)
+        and not body.rstrip().endswith(":")
     )
 
 
@@ -223,10 +267,14 @@ def find_definition_candidates(page_text, page_number):
     if is_non_instructional_page(raw_lines):
         return []
     candidates = _table_definition_candidates(raw_lines, page_number)
+    question, solution = exercise_context(raw_lines)
+    if question and not solution:
+        return candidates
     seen = {candidate["term"].casefold() for candidate in candidates}
     lines = [(" ".join(raw.split()), _clean(raw)) for raw in raw_lines]
     in_glossary = False
     previous = ""
+    last_heading = ("", 0)
     group_entries = []
 
     def add(term, body, confidence="possible"):
@@ -242,7 +290,12 @@ def find_definition_candidates(page_text, page_number):
         index += 1
         if not line:
             continue
+        if _data_row(raw_lines[index - 1]) or NUMERIC_VALUE.match(line):
+            previous = ""
+            continue
         context, previous = previous, line
+        if not bullet_text(marked) and (heading := _term_heading(line)):
+            last_heading = heading, index
         if not bullet_text(marked) and not NAMING.fullmatch(line):
             group_entries.clear()
         elif bullet_text(marked):
@@ -296,8 +349,9 @@ def find_definition_candidates(page_text, page_number):
                 continue
 
         gloss = PARENTHETICAL_GLOSS.fullmatch(line) if bullet_text(marked) else None
-        if gloss and GLOSS.match(gloss.group(2)):
-            add(gloss.group(1).strip(), gloss.group(2))
+        if gloss and GLOSS.match(gloss.group(2)) and not re.match(r"^(?:an?|the)$", gloss.group(1), re.I):
+            if not re.match(r"^(?:alternative|example)$", gloss.group(1), re.I):
+                add(gloss.group(1).strip(), gloss.group(2))
             continue
 
         composition = LIST_DEFINITION.fullmatch(line)
@@ -318,11 +372,76 @@ def find_definition_candidates(page_text, page_number):
                 add(term, f"{term} {relation} {'; '.join(entries)}.")
             continue
 
-        sentence = SENTENCE.match(line)
+        header = _term_heading(context)
+        if header and COMPOSITION.fullmatch(line):
+            items = _supporting_bullets(lines, index)
+            if len(items) >= 2:
+                relation = {"linked to:": "is linked to", "driven by:": "is driven by"}.get(line.casefold(), "combines")
+                add(header, f"{header} {relation} {'; '.join(items)}.")
+                continue
+
+        nearby_heading, heading_position = last_heading
+        if not header and index - heading_position <= 7 and re.match(r"^expected returns? (?:driven|determined|constructed)", line, re.I):
+            header = nearby_heading
+        if header and not bullet_text(marked) and "=" not in line:
+            question_parts = re.fullmatch(r"(Is|Can) ((?:the |an? )?\w+) (.+)\?", line, re.I)
+            if question_parts:
+                verb, subject, detail = question_parts.groups()
+                if subject.casefold() == "it":
+                    earlier = next(
+                        (match[1] for _, raw in reversed(lines[max(0, index - 6):index - 1])
+                         if (match := re.match(r"^Is ((?:the |an? )\w+) ", raw, re.I))),
+                        subject,
+                    )
+                    subject = earlier
+                add(header, f"Whether {subject} {verb.lower()} {detail}.")
+                continue
+            if re.match(r"^the .+ is (?:often|commonly) used to ", line, re.I):
+                if header.casefold() in line.casefold():
+                    add(header, line)
+                    continue
+            continuation = _extend_body(line, remaining, 0)
+            if HEADING_EXPLANATION.match(line):
+                add(header, continuation[0])
+                index += continuation[1]
+                continue
+            if re.match(r"^(?:high|low)\s+volatility\s+follows\b", line, re.I):
+                paired = lines[index][1] if index < len(lines) else ""
+                if re.match(r"^(?:high|low)\s+volatility\s+follows\b", paired, re.I):
+                    add(header, f"{line} {paired}")
+                    continue
+
+        if nearby_heading and 0 < index - heading_position <= 3 and "=" not in line:
+            if (
+                re.match(r"^(?:currencies|prices|markets)\s+may\s+move\s+excessively", line, re.I)
+                and re.search(r"\bovershooting\b", nearby_heading, re.I)
+            ):
+                add(nearby_heading, _extend_body(line, remaining, 0)[0])
+                continue
+            if re.match(r"^each\s+.+\s+represents\b", line, re.I) and nearby_heading.casefold().endswith("theory"):
+                explanation = next((value for _, value in lines[index:index + 4] if value), "")
+                if re.match(r"^.+\s+adjust so\b", explanation, re.I):
+                    add(nearby_heading, f"{line} {explanation}")
+                    continue
+
+        # A question heading such as "What is a …?" names the term even if
+        # the explanatory sentence starts with a definite article.
+        question_term = re.fullmatch(r"What (?:is|are) (?:an? |the )?(.+)\?", context, re.I)
+        if question_term and re.search(r"\b(?:is|are|means)\b", line, re.I) and "=" not in line:
+            body = re.split(r"(?<=[.!?])\s+(?=[A-Z])", line, maxsplit=1)[0]
+            add(question_term.group(1), body)
+            continue
+
+        sentence_text = re.sub(r"^(?:The|A|An)\s+(?=\w)", "", line)
+        if sentence_text != line:
+            sentence_text = sentence_text[:1].upper() + sentence_text[1:]
+        sentence = SENTENCE.match(sentence_text)
         if sentence and (
             sentence.group("link") not in {"is", "are"}
             or DEFINITION_PREDICATE.match(sentence.group("body"))
         ):
+            if sentence.group("link") in {"estimate", "estimates", "incorporate", "incorporates"} and bullet_text(marked):
+                continue
             if CALLOUT.fullmatch(context) or sentence.group("body").endswith(":") and not (
                 INLINE_CONTEXT.match(context) or "forecast" in sentence.group("body").casefold()
             ):
@@ -343,7 +462,8 @@ def find_definition_candidates(page_text, page_number):
                 if entries:
                     lead = re.sub(r"\bthe:$", "", line, flags=re.I).rstrip(": ")
                     body = lead + " " + ", ".join(entries) + qualifier + "."
-            add(sentence.group("term").strip(), body)
+            term = re.sub(r"\s+(?:explicitly|typically|generally|often)$", "", sentence.group("term"), flags=re.I)
+            add(term, body)
             index += consumed
             continue
 

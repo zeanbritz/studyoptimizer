@@ -18,9 +18,10 @@ from pypdf.errors import PdfReadError
 from learning.models import Definition, Formula, FormulaVariable, KnowledgeUnit, Subject
 
 from .definition_detection import find_definition_candidates
-from .formula_detection import equation_to_structure, find_formula_candidates
+from .formula_detection import equation_to_structure, find_formula_candidates, layout_equations
 from .models import SubjectTextbook
 from .pdf_image_ocr import MAX_OCR_IMAGES_PER_SCAN, scan_page_images
+from .pdf_text import exercise_context, worked_inputs
 from .pdf_lab_session import (
     KIND_KEYS, SESSION_KEY, dismiss_candidate, dismissed_indexes,
     get_candidate, get_scan, mark_saved, save_scan,
@@ -278,12 +279,42 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
     text_sample = ""
     truncated = formula_truncated = False
     scanned_through = start_page - 1
+    input_mismatches = []
+    exercise_prompts = {}
 
-    def add_detected(text, layout_text, page_number, source):
+    def add_detected(layout_text, page_number, source):
         nonlocal truncated, formula_truncated
+        layout_text = layout_text[:100_000]
+        mismatch = False
+        if source == "text":
+            lines = layout_text.splitlines()
+            question, solution = exercise_context(lines)
+            if question and not solution:
+                inputs = worked_inputs(lines)
+                if inputs:
+                    exercise_prompts[question] = (page_number, inputs)
+            elif solution and (prompt := exercise_prompts.get(question)) and page_number - prompt[0] <= 6:
+                prompt_page, prompt_inputs = prompt
+                for key, (label, value) in worked_inputs(lines).items():
+                    original = prompt_inputs.get(key)
+                    if not original or original[1] == value:
+                        continue
+                    # The exercise must use the same units. Convert alternate
+                    # spellings of the same number before calling it a mismatch.
+                    if value.endswith("%") and original[1].endswith("%"):
+                        if float(original[1][:-1]) == float(value[:-1]):
+                            continue
+                    else:
+                        continue
+                    mismatch = True
+                    input_mismatches.append({
+                        "label": label,
+                        "prompt_page": prompt_page, "prompt_value": original[1],
+                        "solution_page": page_number, "solution_value": value,
+                    })
         # Layout-preserving text retains the column spacing that identifies
         # explicit Term/Meaning glossary tables.
-        for candidate in find_definition_candidates(layout_text[:100_000], page_number):
+        for candidate in find_definition_candidates(layout_text, page_number):
             key = (
                 candidate["term"].casefold(),
                 " ".join(candidate["definition"].casefold().split()),
@@ -297,7 +328,8 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
             if source == "image":
                 candidate = {**candidate, "source": "image", "confidence": "possible"}
             results.append(candidate)
-        for candidate in find_formula_candidates(text[:100_000], page_number):
+        normalised_lines, _ = layout_equations(layout_text)
+        for candidate in find_formula_candidates(layout_text, page_number):
             key = "".join(candidate["equation"].casefold().split())
             if key in seen_formulas:
                 continue
@@ -309,14 +341,19 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
                 candidate = {**candidate, "source": "image", "confidence": "possible"}
             formula_results.append(candidate)
         detectors = {
-            "list": find_list_candidates(layout_text[:100_000], page_number),
-            "steps": find_step_candidates(layout_text[:100_000], page_number),
-            "note": find_note_candidates(layout_text[:100_000], page_number),
-            "comparison": find_comparison_candidates(layout_text[:100_000], page_number),
+            "list": find_list_candidates(layout_text, page_number),
+            "steps": find_step_candidates(
+                layout_text, page_number, normalised_lines=normalised_lines,
+            ),
+            "note": [] if mismatch else find_note_candidates(layout_text, page_number),
+            "comparison": [] if mismatch else find_comparison_candidates(layout_text, page_number),
         }
         for kind, candidates in detectors.items():
             bucket = structured[KIND_KEYS[kind][0]]
             for candidate in candidates:
+                if mismatch and kind == "steps":
+                    for step in candidate["steps"]:
+                        step["description"] = ""
                 continuation_start = candidate.pop("_continuation_start", None)
                 if kind == "steps" and continuation_start is not None:
                     previous = bucket[-1] if bucket else None
@@ -355,7 +392,7 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
                 layout_text = reader.pages[page_number - 1].extract_text(extraction_mode="layout") or text
             except (PdfReadError, ValueError, TypeError, KeyError, IndexError):
                 layout_text = text
-            add_detected(text, layout_text, page_number, "text")
+            add_detected(layout_text, page_number, "text")
 
         if not image_ocr_unavailable:
             image_scan = scan_page_images(
@@ -371,7 +408,7 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
             for image_text in image_scan["texts"]:
                 if not text_sample:
                     text_sample = " ".join(image_text.split())[:900]
-                add_detected(image_text, image_text, page_number, "image")
+                add_detected(image_text, page_number, "image")
         if truncated and formula_truncated and all(structured_truncated.values()):
             break
 
@@ -398,6 +435,7 @@ def _scan_pdf(upload, start_page, pages_to_scan, *, allowance):
         "formula_candidates": formula_results,
         **structured,
         "text_sample": text_sample,
+        "input_mismatches": input_mismatches,
         "truncated": truncated,
         "formula_truncated": formula_truncated,
         "structured_truncated": any(structured_truncated.values()),

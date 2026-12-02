@@ -4,7 +4,7 @@ import re
 
 
 BULLET = re.compile(r"^[\u2022\u25cf\u25aa\u25e6\u2023\u25a0\ufffd*]\s*(.+)$|^[-\u2013]\s+(.+)$")
-ORDINAL = re.compile(r"^(?:(step)\s+)?(\d{1,2})(?:[.):]\s*|\s+)(.+)$", re.I)
+ORDINAL = re.compile(r"^(?:(step)\s+)?(\d{1,2})(?:[.):]\s+|\s+)(.+)$", re.I)
 SECTION = re.compile(r"^\d{1,2}(?:\s*\.\s*\d{1,2})*\s*\.\s+\.?\s*([A-Z].*?)\s*(?<![.!?])$")
 QUESTION = re.compile(r"^questions?\s*(?:\d+|[a-z]\b)(?:\s*[:.\-]\s*(.+))?$", re.I)
 METADATA = re.compile(
@@ -13,6 +13,8 @@ METADATA = re.compile(
 )
 CALLOUT = re.compile(
     r"^(?P<label>study note|key idea|key takeaway|important exam (?:point|tip)|exam (?:tip|point|trap|shortcut)|"
+    r"important (?:data issue|relationship)|central theme|key principle|conclusion|"
+    r"investor.s decision|"
     r"important|implication|note|warning|remember|interpretation|TL;?DR|"
     r"the chapter in one sentence|core relationship|most to least accurate|best conclusion|"
     r"calculation discipline|decision rule|key judg(?:e)?ment)\b\s*(?:[.:]\s*(?P<body>.+)|[.:]?)$",
@@ -64,3 +66,54 @@ def short_heading(line):
         and not re.search(r"[=<>]", line)
         and not bullet_text(line)
     )
+
+
+WORKED_SOLUTION = re.compile(r"\bsolutions?\b", re.I)
+QUESTION_NUMBER = re.compile(r"^(?:questions?|exercise|problem)\s*(\d+)\b", re.I)
+NUMBERED_HEADING = re.compile(r"^\d+(?:\s*\.\s*\d+)*[.)]?\s+([A-Z].+)$")
+
+
+def exercise_context(lines):
+    """Recognise question and answer headers without treating prose as a header."""
+    number = None
+    solution = False
+    headers = [clean(line) for line in lines if line.strip()][:4]
+    for line in headers:
+        match = QUESTION_NUMBER.match(line)
+        if match:
+            number = int(match.group(1))
+        if FURNITURE.fullmatch(line) or match:
+            solution |= bool(WORKED_SOLUTION.search(line))
+    return number, solution
+
+
+def taught_heading(line):
+    """Return a named subheading, including labelled subsections such as 6.1."""
+    numbered = NUMBERED_HEADING.fullmatch(line)
+    label = (numbered.group(1) if numbered else line).rstrip(":")
+    if (
+        not short_heading(label) or FURNITURE.fullmatch(label) or QUESTION.fullmatch(label)
+        or not re.search(r"[A-Za-z]{3}", label)
+    ):
+        return ""
+    return label
+
+
+WORKED_INPUT = re.compile(r"^(?P<name>[^=:]{4,100}?)\s*(?:=|\s{5,})\s*(?P<value>[+-]?\d+(?:\.\d+)?\s*(?:%|bp))$", re.I)
+END_OF_PERIOD = re.compile(r"\s+at (?:the )?end of (?:the )?(?:period|year)\b", re.I)
+
+
+def worked_inputs(lines):
+    """Match labelled percentage inputs only, from either tables or equations."""
+    inputs = {}
+    for raw in lines:
+        match = WORKED_INPUT.fullmatch(raw.strip())
+        if not match:
+            continue
+        label = clean(match["name"])
+        if not label[0].isalpha() or "," in label:
+            continue
+        key = END_OF_PERIOD.sub("", label.casefold())
+        value = "".join(match["value"].split()).lower()
+        inputs[key] = (label, value)
+    return inputs
