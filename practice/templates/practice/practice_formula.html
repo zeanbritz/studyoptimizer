@@ -4424,23 +4424,31 @@
             }
 
 
-            answerInputs.forEach(
-                function (
-                    input
-                ) {
+            answerInputs.forEach(function (input, index) {
+                input.addEventListener("focus", function () {
+                    activeAnswerInput = input;
+                });
 
-                    input.addEventListener(
-                        "focus",
-                        function () {
+                input.addEventListener("keydown", function (event) {
+                    if (
+                        (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+                        || event.defaultPrevented || event.isComposing
+                        || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+                    ) {
+                        return;
+                    }
 
-                            activeAnswerInput =
-                                input;
+                    const direction = event.key === "ArrowRight" ? 1 : -1;
+                    const nextInput = answerInputs[index + direction];
+                    if (!nextInput) {
+                        return;
+                    }
 
-                        }
-                    );
-
-                }
-            );
+                    event.preventDefault();
+                    nextInput.focus();
+                    nextInput.select();
+                });
+            });
 
 
             // =================================================
