@@ -142,6 +142,26 @@ class DefinitionDetectionTests(SimpleTestCase):
         ])
 
 
+    def test_science_glossary_keeps_each_meaning_separate_from_other_columns(self):
+        rows = [
+            ("Phenomenon", "Meaning", "Effect", "Example"),
+            ("Reflection", "Light returns from a surface.", "A mirror image forms.", "Mirror"),
+            ("Refraction", "Light bends at a boundary.", "Objects appear displaced.", "Prism"),
+        ]
+        page = "\n".join(
+            f"{term:<20}{meaning:<38}{effect:<32}{example}"
+            for term, meaning, effect, example in rows
+        )
+        found = find_definition_candidates(page, 3)
+        self.assertEqual(
+            [(item["term"], item["definition"]) for item in found],
+            [(term, meaning) for term, meaning, _, _ in rows[1:]],
+        )
+        comparisons = find_comparison_candidates(page, 3)
+        self.assertEqual(comparisons[0]["columns"], ["Reflection", "Refraction"])
+        self.assertEqual([row["name"] for row in comparisons[0]["rows"]], ["Meaning", "Effect", "Example"])
+
+
 class FormulaDetectionTests(SimpleTestCase):
     def test_short_equations_are_editable(self):
         candidates = find_formula_candidates(
@@ -252,6 +272,21 @@ class FormulaDetectionTests(SimpleTestCase):
         self.assertEqual([(item["title"], item["equation"]) for item in candidates], [
             ("After-tax return", "rat = rpt * (1 - t)"),
         ])
+
+
+    def test_formula_legend_restores_a_missing_adjustment_group_in_physics(self):
+        page = (
+            "Signal adjustment\n"
+            "s = b 1 − a\n"
+            "Where:\n"
+            "• s = after-attenuation signal\n"
+            "• b = before-attenuation reference signal\n"
+            "• a = attenuation rate\n"
+            "Control parameter\n"
+            "α = 5%"
+        )
+        found = find_formula_candidates(page, 7)
+        self.assertEqual([item["equation"] for item in found], ["s = b * (1 - a)", "α = 5%"])
 
 
 class StructuredDetectionTests(SimpleTestCase):
@@ -519,6 +554,42 @@ class StructuredDetectionTests(SimpleTestCase):
         wrong = page.replace("1.8%", "8%")
         self.assertEqual(find_note_candidates(wrong, 6), [])
         self.assertEqual(find_step_candidates(wrong, 6), [])
+
+
+    def test_ordered_laboratory_instructions_can_be_in_one_paragraph(self):
+        page = (
+            "Calibrate the sensor\n"
+            "First, record the reference value. Then, measure the second value. "
+            "Finally, compare the two readings."
+        )
+        found = find_step_candidates(page, 5)
+        self.assertEqual(len(found), 1)
+        self.assertEqual([step["text"] for step in found[0]["steps"]], [
+            "Record the reference value.",
+            "Measure the second value.",
+            "Compare the two readings.",
+        ])
+
+    def test_comparison_uses_named_entities_and_excludes_totals(self):
+        page = (
+            "Materials in the test specimen\n"
+            "Material                    Mass Share\n"
+            "Aluminium                   60%\n"
+            "Copper                      40%\n"
+            "Total                       100%"
+        )
+        found = find_comparison_candidates(page, 6)
+        self.assertEqual([item["columns"] for item in found], [["Aluminium", "Copper"]])
+        self.assertEqual(found[0]["rows"], [{"name": "Mass Share", "cells": ["60%", "40%"]}])
+
+        page = (
+            "Material         Density          Melting Point\n"
+            "Aluminium        2.7 g/cm³         660 °C\n"
+            "Copper           8.9 g/cm³         1085 °C"
+        )
+        found = find_comparison_candidates(page, 7)
+        self.assertEqual([item["columns"] for item in found], [["Aluminium", "Copper"]])
+        self.assertEqual([row["name"] for row in found[0]["rows"]], ["Density", "Melting Point"])
 
 
 class PdfImageOcrLimitTests(SimpleTestCase):

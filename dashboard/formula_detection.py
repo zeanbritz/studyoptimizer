@@ -352,19 +352,27 @@ def _formula_legends(lines):
     return legends, entries
 
 
-def _restore_tax_factor(equation, meanings, *, tax_example):
-    """Restore missing grouping only when the source identifies the tax factor."""
+def _restore_complement_factor(equation, meanings, percentage_inputs):
+    """Restore a missing product group when paired labels explain the adjustment."""
     match = UNIT_FACTOR.fullmatch(_normalise_equation(equation))
     if not match:
         return equation
     result, base, rate = match.groups()
-    if (
-        meanings.get(result, "").lower().startswith("after-tax ")
-        and meanings.get(base, "").lower().startswith("pre-tax ")
-        and (
-            re.search(r"\btax rate\b", meanings.get(rate, ""), re.I)
-            or rate == "t" and rate not in meanings and tax_example
-        )
+    before = re.fullmatch(r"(?:pre|before)[ -](\w+) (.+)", meanings.get(base, ""), re.I)
+    after = re.fullmatch(r"(?:post|after)[ -](\w+) (.+)", meanings.get(result, ""), re.I)
+    if not before or not after or before[1].casefold() != after[1].casefold():
+        return equation
+    shorter, longer = sorted((before[2].casefold().split(), after[2].casefold().split()), key=len)
+    if longer[-len(shorter):] != shorter:
+        return equation
+    adjustment = after[1].casefold()
+    named_rate = meanings.get(rate, "")
+    documented_rate = (
+        re.search(rf"\b{re.escape(adjustment)}\b", named_rate, re.I)
+        and re.search(r"\b(?:rate|percentage|fraction|factor|coefficient|proportion|ratio)\b", named_rate, re.I)
+    )
+    if documented_rate or (
+        not named_rate and rate.casefold() == adjustment[0] and adjustment in percentage_inputs
     ):
         return f"{result} = {base} * (1 - {rate})"
     return equation
@@ -377,18 +385,28 @@ def find_formula_candidates(page_text, page_number):
         return []
     candidates = []
     legends, legend_entries = _formula_legends(lines)
-    tax_example = any(re.search(r"\btax\b[^=]*=\s*\d+(?:\.\d+)?\s*%", raw, re.I) for raw in lines)
+    percentage_inputs = {
+        word.casefold()
+        for raw in lines
+        if (match := re.fullmatch(r"([^=]{1,90})=\s*\d+(?:\.\d+)?\s*%", clean(raw)))
+        for word in re.findall(r"[A-Za-z]+", match[1])
+    }
     _, solution = exercise_context(lines)
     heading = None
     local_heading = ""
     previous = ""
     step_title = ""
+    example_inputs = False
     for index, raw_line in enumerate(lines):
         line = clean(raw_line)
         line = NAMES_WITH_UNIT.sub("", line)
         if not line or index in legend_entries:
             continue
         context, previous = previous, line
+        if re.fullmatch(r"(?:worked )?example(?:\s+\d+)?\s*:?", line, re.I):
+            example_inputs = True
+        elif example_inputs and "=" not in line and re.search(r"[:.!?]$", line) is None and short_heading(line):
+            example_inputs = False
         if solution and index in restored:
             line = _worked_mean(line, context) or line
         if HEADING.fullmatch(line):
@@ -398,12 +416,13 @@ def find_formula_candidates(page_text, page_number):
         if step:
             step_title = step.group(1)
             continue
-        line = bullet_text(line) or line
+        bullet = bullet_text(line)
+        line = bullet or line
         if VERBAL_GLOSS.fullmatch(line):
             continue
         meanings = legends.get(index, {})
         if meanings:
-            line = _restore_tax_factor(line, meanings, tax_example=tax_example)
+            line = _restore_complement_factor(line, meanings, percentage_inputs)
         if "=" not in line and (label := NUMBERED_HEADING.fullmatch(context)):
             terms = re.split(r"\s+[+−–*/-]\s+", line)
             if len(terms) >= 2 and all(_is_quantity(term.strip()) for term in terms):
@@ -427,10 +446,17 @@ def find_formula_candidates(page_text, page_number):
             parts = [part.strip() for part in _normalise_equation(segment).split("=")]
             if len(parts) > 2 and all(NUMERIC_WORKING.fullmatch(part) for part in parts[2:]):
                 segment = f"{parts[0]} = {parts[1]}"
+            is_named_percentage = len(parts) > 1 and "%" in parts[1] and (
+                example_inputs or not (
+                    re.search(r"\bconstant\b", context, re.I)
+                    or (not bullet and re.fullmatch(r"[^\W\d]\d*(?:_\w+)?", parts[0]))
+                )
+            )
             if (parts[0] != "0" and NUMERIC_WORKING.fullmatch(parts[0])) or (
                 len(parts) > 1 and NUMERIC_WORKING.fullmatch(parts[1])
                 and (
-                    solution or "%" in parts[1] or len(parts[0].split()) > 1 or re.search(r"[%/()]", parts[0])
+                    solution or is_named_percentage
+                    or len(parts[0].split()) > 1 or re.search(r"[%/()]", parts[0])
                     or re.search(r"\d\s*[-+*/]\s*\d", parts[1])
                 )
             ):
@@ -450,10 +476,13 @@ def find_formula_candidates(page_text, page_number):
             title = f"{heading} ({lhs})" if heading else f"{lhs} equation"
             if meaning := meanings.get(_normalise_equation(lhs)):
                 title = meaning[:1].upper() + meaning[1:]
-                if title in {"After-tax risk", "After-tax value"} and short_heading(context) and not context.endswith(":"):
-                    title = context
-            elif lhs.casefold() == "expected return" and context.casefold().startswith("for real estate,"):
-                title = "Real estate expected return"
+                if short_heading(context) and not context.endswith(":"):
+                    heading_words = set(context.casefold().replace("-", " ").split())
+                    meaning_words = set(meaning.casefold().replace("-", " ").split())
+                    if len(heading_words & meaning_words) >= 2:
+                        title = context
+            elif lhs.casefold() == "expected return" and (scope := re.match(r"^for ([^,]{3,45}), (?:a |the )?model\b", context, re.I)):
+                title = f"{scope[1].capitalize()} {lhs.lower()}"
             elif index in restored and step_title:
                 title = step_title
             elif lhs.casefold() in {"expected return", "e(r)"} and local_heading:

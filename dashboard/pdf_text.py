@@ -28,6 +28,17 @@ FURNITURE = re.compile(
 )
 
 
+GLOSSARY_TERM_HEADERS = {
+    "term", "terms", "key term", "key terms", "concept", "concepts",
+    "word", "words", "vocabulary", "terminology", "bias", "biases", "phenomenon",
+    "abbreviation", "acronym", "parameter",
+}
+GLOSSARY_MEANING_HEADERS = {
+    "meaning", "meanings", "definition", "definitions", "description",
+    "descriptions", "explanation", "explanations", "what it means",
+}
+
+
 def clean(line):
     return " ".join(line.replace("\u00ad", "").replace("\ufb01", "fi").replace("\ufb02", "fl").split())
 

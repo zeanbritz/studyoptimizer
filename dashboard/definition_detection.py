@@ -3,7 +3,8 @@
 import re
 
 from .pdf_text import (
-    CALLOUT, METADATA, ORDINAL, VERBAL_GLOSS, aligned_cells, bullet_text, exercise_context,
+    CALLOUT, GLOSSARY_MEANING_HEADERS, GLOSSARY_TERM_HEADERS, METADATA, ORDINAL,
+    VERBAL_GLOSS, aligned_cells, bullet_text, exercise_context,
     is_non_instructional_page, segments, short_heading, taught_heading,
 )
 
@@ -54,14 +55,6 @@ GLOSS_CLAUSE = re.compile(
     r"^(?:compensation|the ability|the risk|the likelihood|"
     r"a[n]? (?:currency|measure|method|process|value|rate|ratio))\b", re.I,
 )
-TABLE_TERM_HEADERS = {
-    "term", "terms", "key term", "key terms", "concept", "concepts",
-    "word", "words", "vocabulary", "terminology", "bias", "biases",
-}
-TABLE_MEANING_HEADERS = {
-    "meaning", "meanings", "definition", "definitions", "description",
-    "descriptions", "explanation", "explanations", "what it means",
-}
 MAX_TABLE_ROWS = 40
 
 
@@ -97,8 +90,8 @@ def _definition_table_header(raw):
         return None
     headers = [_header_key(value) for _, value in segments]
     if (
-        headers[0] not in TABLE_TERM_HEADERS
-        or headers[1] not in TABLE_MEANING_HEADERS
+        headers[0] not in GLOSSARY_TERM_HEADERS
+        or headers[1] not in GLOSSARY_MEANING_HEADERS
     ):
         return None
     return segments
@@ -202,6 +195,20 @@ def _data_row(raw):
     )
 
 
+def _parallel_row(lines, index):
+    """Distinguish repeated column alignment from a justified prose line."""
+    parts = segments(lines[index])
+    if len(parts) != 2 or parts[1][0] - parts[0][0] - len(parts[0][1]) < 12:
+        return False
+    return any(
+        len(neighbour) == 2 and all(
+            abs(current[0] - other[0]) <= 2 for current, other in zip(parts, neighbour)
+        )
+        for nearby in lines[max(0, index - 2):index] + lines[index + 1:index + 3]
+        if (neighbour := segments(nearby))
+    )
+
+
 def _supporting_bullets(lines, start):
     items = []
     for marked, value in lines[start:start + 8]:
@@ -287,8 +294,7 @@ def find_definition_candidates(page_text, page_number):
         if _data_row(raw_lines[index - 1]) or NUMERIC_VALUE.match(line):
             previous = ""
             continue
-        if re.search(r"\s{12,}\S", raw_lines[index - 1].strip()):
-            # Two parallel captions are not a term and its definition.
+        if _parallel_row(raw_lines, index - 1):
             previous = ""
             continue
         context, previous = previous, line
