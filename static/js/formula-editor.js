@@ -169,81 +169,22 @@ function createElementId() {
 // ENSURE IDS
 // ============================================================
 
-function ensureIds(
-    elements
-) {
+function childContainerNames(element) {
+    if (element.type === "fraction") return ["numerator", "denominator"];
+    if (element.type === "radical") return ["radicand"];
+    return [];
+}
 
-    elements.forEach(
-        function (
-            element
-        ) {
+function ensureIds(elements) {
+    for (const element of elements) {
+        if (!element.id) element.id = createElementId();
+        if (typeof element.meaning !== "string") element.meaning = "";
 
-            if (
-                !element.id
-            ) {
-
-                element.id =
-                    createElementId();
-
-            }
-
-
-            if (
-                typeof element.meaning
-                !==
-                "string"
-            ) {
-
-                element.meaning =
-                    "";
-
-            }
-
-
-            if (
-                element.type
-                ===
-                "fraction"
-            ) {
-
-                if (
-                    !Array.isArray(
-                        element.numerator
-                    )
-                ) {
-
-                    element.numerator =
-                        [];
-
-                }
-
-
-                if (
-                    !Array.isArray(
-                        element.denominator
-                    )
-                ) {
-
-                    element.denominator =
-                        [];
-
-                }
-
-
-                ensureIds(
-                    element.numerator
-                );
-
-
-                ensureIds(
-                    element.denominator
-                );
-
-            }
-
+        for (const name of childContainerNames(element)) {
+            if (!Array.isArray(element[name])) element[name] = [];
+            ensureIds(element[name]);
         }
-    );
-
+    }
 }
 
 
@@ -760,6 +701,9 @@ function renderContainer(
                 );
 
             }
+            else if (element.type === "radical") {
+                renderRadical(box, element);
+            }
 
             else {
 
@@ -826,7 +770,7 @@ function renderContainer(
 
                     }
 
-                    else {
+                    else if (element.type !== "radical") {
 
                         formulaKeyboardActive =
                             false;
@@ -867,6 +811,8 @@ function renderContainer(
                 function (
                     event
                 ) {
+                    event.stopPropagation();
+
 
                     event.dataTransfer
                         .setData(
@@ -903,6 +849,8 @@ function renderContainer(
                 function (
                     event
                 ) {
+                    event.stopPropagation();
+
 
                     event.preventDefault();
 
@@ -952,6 +900,8 @@ function renderContainer(
                 function (
                     event
                 ) {
+                    event.stopPropagation();
+
 
                     event.preventDefault();
 
@@ -1005,6 +955,12 @@ function renderContainer(
         }
     );
 
+
+    if (parent.classList.contains("formula-root-content")) {
+        if (activeContainer === elements && !selectedFormulaElementId) {
+            container.children[elements.length ? insertionIndex * 2 : 0]?.classList.add("active");
+        }
+    }
 
     parent.appendChild(
         container
@@ -1079,23 +1035,6 @@ function selectInsertionPoint(
 
     insertionIndex =
         index;
-
-
-    document
-        .querySelectorAll(
-            ".formula-insertion-zone.active, .formula-empty-zone.active"
-        )
-        .forEach(
-            function (
-                element
-            ) {
-
-                element.classList.remove(
-                    "active"
-                );
-
-            }
-        );
 
 
     if (
@@ -1255,79 +1194,67 @@ function addFraction() {
 // REMOVE
 // ============================================================
 
-function removeElement(
-    elements,
-    id
-) {
+function renderRadical(box, radical) {
+    box.classList.add("formula-radical-element");
+    const root = document.createElement("div");
+    root.className = "formula-root";
 
-    const index =
-        elements.findIndex(
-            element =>
-                element.id
-                ===
-                id
-        );
+    const sign = document.createElement("button");
+    sign.type = "button";
+    sign.className = "formula-root-sign";
+    sign.setAttribute("aria-label", "Select square root");
+    root.appendChild(sign);
 
+    const content = document.createElement("div");
+    content.className = "formula-root-content";
+    renderContainer(content, radical.radicand);
+    content.addEventListener("click", event => {
+        event.stopPropagation();
+        selectInsertionPoint(radical.radicand, radical.radicand.length, content.firstElementChild.lastElementChild);
+    });
+    content.addEventListener("dragover", event => {
+        event.preventDefault();
+        event.stopPropagation();
+    });
+    content.addEventListener("drop", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        moveElement(event.dataTransfer.getData("text/plain"), radical.radicand, null, true);
+    });
+    root.appendChild(content);
+    box.appendChild(root);
 
-    if (
-        index
-        !==
-        -1
-    ) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "formula-remove-root";
+    remove.textContent = "Remove √";
+    remove.setAttribute("aria-label", "Remove square root and keep its contents");
+    remove.addEventListener("click", event => {
+        event.stopPropagation();
+        deleteFormulaElement(radical.id);
+    });
+    box.appendChild(remove);
+}
 
-        elements.splice(
-            index,
-            1
-        );
+function addRadical() {
+    clearSelectedFormulaElement();
+    const radical = {id: createElementId(), type: "radical", radicand: []};
+    activeContainer.splice(insertionIndex, 0, radical);
+    activeContainer = radical.radicand;
+    insertionIndex = 0;
+    renderFormula();
+    focusFormula();
+}
 
-
-        return true;
-
-    }
-
-
-    for (
-        const element
-        of
-        elements
-    ) {
-
-        if (
-            element.type
-            ===
-            "fraction"
-        ) {
-
-            if (
-                removeElement(
-                    element.numerator,
-                    id
-                )
-            ) {
-
-                return true;
-
-            }
-
-
-            if (
-                removeElement(
-                    element.denominator,
-                    id
-                )
-            ) {
-
-                return true;
-
-            }
-
+function findElementLocation(elements, id) {
+    for (const [index, element] of elements.entries()) {
+        if (element.id === id) return {container: elements, index, element};
+        for (const name of childContainerNames(element)) {
+            const found = findElementLocation(element[name], id);
+            if (found) return found;
         }
-
     }
-
-
-    return false;
-
+    return null;
 }
 
 
@@ -1336,25 +1263,13 @@ function removeElement(
 // ============================================================
 
 function clearSelectedFormulaElement() {
-
-    selectedFormulaElementId =
-        null;
-
-
-    document.querySelectorAll(
-        ".formula-element-selected"
-    ).forEach(
-        function (
-            box
-        ) {
-
-            box.classList.remove(
-                "formula-element-selected"
-            );
-
-        }
-    );
-
+    selectedFormulaElementId = null;
+    document.querySelectorAll(".formula-element-selected").forEach(box => {
+        box.classList.remove("formula-element-selected");
+    });
+    formulaCanvas?.querySelectorAll(".formula-insertion-zone.active, .formula-empty-zone.active").forEach(zone => {
+        zone.classList.remove("active");
+    });
 }
 
 
@@ -1408,83 +1323,25 @@ function deleteSelectedOrPreviousFormulaElement() {
     }
 
 
-    let previousElement =
-        null;
-
-
-    if (
-        activeContainer
-        &&
-        insertionIndex
-        >
-        0
-    ) {
-
-        previousElement =
-            activeContainer[
-                insertionIndex
-                -
-                1
-            ];
-
+    const previousElement = activeContainer[insertionIndex - 1];
+    if (previousElement) {
+        deleteFormulaElement(previousElement.id);
     }
-
-
-    if (
-        !previousElement
-        &&
-        formulaElements.length
-        >
-        0
-    ) {
-
-        previousElement =
-            formulaElements[
-                formulaElements.length
-                -
-                1
-            ];
-
-    }
-
-
-    if (
-        previousElement
-    ) {
-
-        deleteFormulaElement(
-            previousElement.id
-        );
-
-    }
-
 }
 
-function deleteFormulaElement(
-    elementId
-) {
-
+function deleteFormulaElement(elementId) {
+    const location = findElementLocation(formulaElements, elementId);
+    if (!location) return;
+    const {container, index, element} = location;
     clearSelectedFormulaElement();
 
-    removeElement(
-        formulaElements,
-        elementId
-    );
-
-
-    activeContainer =
-        formulaElements;
-
-
-    insertionIndex =
-        formulaElements.length;
-
-
+    // Removing a square root unwraps it in place, even inside a fraction.
+    const retained = element.type === "radical" ? element.radicand : [];
+    container.splice(index, 1, ...retained);
+    activeContainer = container;
+    insertionIndex = index + retained.length;
     renderFormula();
-
-
     focusFormula();
-
 }
 
 
@@ -1738,84 +1595,10 @@ function showFractionDeletePrompt(
 // FIND AND REMOVE
 // ============================================================
 
-function findAndRemoveElement(
-    elements,
-    id
-) {
-
-    const index =
-        elements.findIndex(
-            element =>
-                element.id
-                ===
-                id
-        );
-
-
-    if (
-        index
-        !==
-        -1
-    ) {
-
-        return elements.splice(
-            index,
-            1
-        )[0];
-
-    }
-
-
-    for (
-        const element
-        of
-        elements
-    ) {
-
-        if (
-            element.type
-            ===
-            "fraction"
-        ) {
-
-            const numerator =
-                findAndRemoveElement(
-                    element.numerator,
-                    id
-                );
-
-
-            if (
-                numerator
-            ) {
-
-                return numerator;
-
-            }
-
-
-            const denominator =
-                findAndRemoveElement(
-                    element.denominator,
-                    id
-                );
-
-
-            if (
-                denominator
-            ) {
-
-                return denominator;
-
-            }
-
-        }
-
-    }
-
-
-    return null;
-
+function containsFormulaContainer(element, container) {
+    return childContainerNames(element).some(name =>
+        element[name] === container || element[name].some(child => containsFormulaContainer(child, container))
+    );
 }
 
 
@@ -1830,23 +1613,11 @@ function moveElement(
     insertAfter
 ) {
 
+    const location = findElementLocation(formulaElements, draggedId);
+    if (!location || draggedId === targetId || containsFormulaContainer(location.element, targetContainer)) return;
+
     clearSelectedFormulaElement();
-
-    const dragged =
-        findAndRemoveElement(
-            formulaElements,
-            draggedId
-        );
-
-
-    if (
-        !dragged
-    ) {
-
-        return;
-
-    }
-
+    const [dragged] = location.container.splice(location.index, 1);
 
     let targetIndex =
         targetContainer.findIndex(
@@ -2654,6 +2425,9 @@ if (
 }
 
 
+document.getElementById("add-radical-button")?.addEventListener("click", addRadical);
+
+
 // ============================================================
 // PICKERS
 // ============================================================
@@ -2877,6 +2651,12 @@ document.addEventListener(
         const key =
             event.key;
 
+        if (key === "√") {
+            event.preventDefault();
+            addRadical();
+            return;
+        }
+
 
         if (
             key
@@ -2983,39 +2763,23 @@ document.addEventListener(
 // CANVAS
 // ============================================================
 
-if (
-    formulaCanvas
-) {
-
-    formulaCanvas.addEventListener(
-        "click",
-        function (
-            event
-        ) {
-
-            if (
-                event.target
-                ===
-                formulaCanvas
-            ) {
-
-                clearSelectedFormulaElement();
-
-                activeContainer =
-                    formulaElements;
-
-
-                insertionIndex =
-                    formulaElements.length;
-
-
-                focusFormula();
-
-            }
-
+if (formulaCanvas) {
+    formulaCanvas.addEventListener("click", event => {
+        if (event.target === formulaCanvas || event.target.parentElement === formulaCanvas) {
+            selectInsertionPoint(formulaElements, formulaElements.length);
         }
-    );
+    });
 
+    document.addEventListener("click", event => {
+        if (!event.target.closest(
+            "#formula-canvas, .toolbar, #element-editor, #formula-confirmation, #paste-formula-modal, #paste-formula-button"
+        )) {
+            clearSelectedFormulaElement();
+            activeContainer = formulaElements;
+            insertionIndex = formulaElements.length;
+            formulaKeyboardActive = false;
+        }
+    });
 }
 
 

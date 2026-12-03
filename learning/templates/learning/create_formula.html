@@ -21,6 +21,7 @@
         rel="stylesheet"
         href="{% static 'css/formula-editor.css' %}"
     >
+    <link rel="stylesheet" href="{% static 'css/formula-root.css' %}">
 
     <style>
 
@@ -1068,7 +1069,7 @@ body.formula-paste-open { overflow: hidden; }
                         <p>
                             Give your formula a name, then use
                             variables, numbers, operators,
-                            symbols and fractions to build it.
+                            symbols, fractions and square roots to build it.
                         </p>
 
 
@@ -1297,6 +1298,11 @@ body.formula-paste-open { overflow: hidden; }
                         >
                             <span class="toolbar-icon" aria-hidden="true">½</span>
                             Fraction
+                        </button>
+
+                        <button type="button" class="toolbar-button" id="add-radical-button">
+                            <span class="toolbar-icon" aria-hidden="true">√</span>
+                            Square root
                         </button>
 
 
@@ -1582,7 +1588,7 @@ body.formula-paste-open { overflow: hidden; }
 
 
 <script
-    src="{% static 'js/formula-editor.js' %}?v=20261111-1"
+    src="{% static 'js/formula-editor.js' %}?v=20261203-1"
 ></script>
 
 

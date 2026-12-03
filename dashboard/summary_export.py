@@ -128,6 +128,9 @@ def _formula_text(structure):
                 numerator = render(element.get("numerator"), depth + 1) or "?"
                 denominator = render(element.get("denominator"), depth + 1) or "?"
                 result.append(f"({numerator}) / ({denominator})")
+            elif element.get("type") == "radical":
+                radicand = render(element.get("radicand"), depth + 1) or "?"
+                result.append(f"√({radicand})")
             else:
                 value = element.get("value")
                 if value is None or value == "":

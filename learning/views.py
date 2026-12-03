@@ -12,6 +12,7 @@ import random
 from django.urls import reverse
 
 from .forms import FormulaForm
+from .formula_structure import walk_formula_elements
 
 from .models import (
     Subject,
@@ -48,40 +49,7 @@ from .review_navigation import definition_edit_resume_url, review_origin
 # ============================================================
 
 def extract_variables(elements):
-    """
-    Find variables anywhere inside the formula structure,
-    including inside fractions.
-    """
-
-    variables = []
-
-    for element in elements:
-
-        if element.get("type") == "variable":
-
-            variables.append(element)
-
-        elif element.get("type") == "fraction":
-
-            variables.extend(
-                extract_variables(
-                    element.get(
-                        "numerator",
-                        []
-                    )
-                )
-            )
-
-            variables.extend(
-                extract_variables(
-                    element.get(
-                        "denominator",
-                        []
-                    )
-                )
-            )
-
-    return variables
+    return [element for element in walk_formula_elements(elements) if element.get("type") == "variable"]
 
 
 # ============================================================

@@ -3,6 +3,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <link rel="stylesheet" href="{% static 'css/formula-root.css' %}">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ title }} - {{ label }} Review - StudiGarden</title>
@@ -62,9 +63,7 @@
             {% if kind == 'formula' %}
                 <div class="formula" aria-label="Formula">
                     {% for element in formula_elements %}
-                        {% if element.type == 'fraction' %}
-                            <span class="fraction"><span class="fraction-top">{% for part in element.numerator %}{{ part.value }}{% endfor %}</span><span class="fraction-bottom">{% for part in element.denominator %}{{ part.value }}{% endfor %}</span></span>
-                        {% else %}<span>{{ element.value }}</span>{% endif %}
+                        {% include "learning/partials/formula_piece.html" with mode="read" %}
                     {% empty %}<span>No formula structure added.</span>{% endfor %}
                 </div>
                 {% if item.purpose %}<h3>Purpose</h3><div class="body-text">{{ item.purpose|linebreaks }}</div>{% endif %}

@@ -1,10 +1,12 @@
 import json
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
 from dashboard.models import SubjectTextbook
+from dashboard.summary_export import _formula_text
 
 from .models import Definition, Formula, FormulaVariable, KnowledgeUnit, Subject
 
@@ -72,6 +74,41 @@ class CreateFormulaTests(TestCase):
             ["Length", "Length"],
         )
         self.assertEqual(formula.variables.get(symbol="L").meaning, "Length")
+
+    def test_saved_radical_inside_a_fraction_can_be_reviewed(self):
+        structure = [{
+            "id": "fraction", "type": "fraction",
+            "numerator": [{
+                "id": "root", "type": "radical",
+                "radicand": [{"id": "term", "type": "variable", "value": "x", "meaning": "Input"}],
+            }],
+            "denominator": [{"id": "divisor", "type": "number", "value": "2"}],
+        }]
+        response = self.client.post(
+            reverse("create_formula", args=[self.subject.pk]),
+            {"subject_index": "0", "title": "Square root", "formula_structure": json.dumps(structure)},
+        )
+        self.assertEqual(response.status_code, 302)
+        formula = Formula.objects.get(knowledge_unit__title="Square root")
+        self.assertEqual(json.loads(formula.structure), structure)
+        self.assertEqual(formula.variables.get(symbol="x").meaning, "Input")
+        self.assertIn("√(x)", _formula_text(formula.structure))
+
+        detail = self.client.get(reverse("formula_detail", args=[formula.pk]))
+        self.assertContains(detail, 'aria-label="Square root"')
+        self.assertContains(detail, 'data-formula-variable="x"')
+        edit = self.client.get(reverse("edit_formula", args=[formula.pk]))
+        self.assertContains(edit, 'id="add-radical-button"')
+
+        practice_url = reverse("practice_formula", args=[formula.pk])
+        with patch("practice.views.formulas.choose_hidden_elements",
+                   side_effect=lambda elements, *_: [item for item in elements if item["id"] == "term"]):
+            exercise = self.client.get(practice_url)
+        self.assertContains(exercise, 'aria-label="Square root"')
+        self.assertContains(exercise, 'name="answer_term"')
+        checked = self.client.post(practice_url, {"hidden_element_id": "term", "answer_term": "x"})
+        self.assertContains(checked, "answer-input--correct")
+        self.assertContains(checked, 'aria-label="Your submitted answer: x. Correct."')
 
     def test_pasted_formula_uses_the_pdf_formula_structure(self):
         response = self.client.post(

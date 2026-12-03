@@ -21,6 +21,7 @@
         rel="stylesheet"
         href="{% static 'css/formula-editor.css' %}"
     >
+    <link rel="stylesheet" href="{% static 'css/formula-root.css' %}">
 
 
     <style>
@@ -1004,6 +1005,11 @@
                             Fraction
                         </button>
 
+                        <button type="button" class="toolbar-button" id="add-radical-button">
+                            <span class="toolbar-icon" aria-hidden="true">√</span>
+                            Square root
+                        </button>
+
 
                     </div>
 
@@ -1307,7 +1313,7 @@
 </script>
 
 
-<script src="{% static 'js/formula-editor.js' %}?v=20261111-1">
+<script src="{% static 'js/formula-editor.js' %}?v=20261203-1">
 </script>
 
 

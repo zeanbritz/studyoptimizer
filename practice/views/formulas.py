@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from accounts.entitlements import accessible_subjects
 
+from learning.formula_structure import walk_formula_elements
 from learning.models import (
     Formula,
     StudentKnowledge,
@@ -23,283 +24,34 @@ from learning.models import (
 )
 
 
-# ============================================================
-# GET ALL FORMULA ELEMENTS
-# ============================================================
+def get_all_elements(elements):
+    """Return the pieces students can be asked to enter."""
+    return [
+        element for element in walk_formula_elements(elements)
+        if element.get("type") not in {"fraction", "radical"}
+        and not (element.get("type") == "operator" and str(element.get("value", "")).strip() == "=")
+    ]
 
-def get_all_elements(
-    elements
-):
-    """
-    Recursively collect every testable element in the formula,
-    including elements inside fractions.
 
-    The "=" operator is excluded because we do not want
-    students tested on the equals sign.
-    """
+def find_element(elements, element_id):
+    return next(
+        (element for element in walk_formula_elements(elements) if str(element.get("id", "")) == str(element_id)),
+        None,
+    )
 
+
+def get_description_match_items(elements):
+    """Return the described variables and symbols for the mastery exercise."""
     result = []
-
-    for element in elements:
-
-        element_type = element.get(
-            "type"
-        )
-
-        value = str(
-            element.get(
-                "value",
-                ""
-            )
-        ).strip()
-
-        # ----------------------------------------------------
-        # DO NOT TEST =
-        # ----------------------------------------------------
-
-        if (
-            element_type == "operator"
-            and
-            value == "="
-        ):
-
+    for element in walk_formula_elements(elements):
+        element_type = element.get("type", "")
+        if element_type not in {"variable", "symbol"}:
             continue
-
-        # ----------------------------------------------------
-        # FRACTION
-        # ----------------------------------------------------
-
-        if (
-            element_type
-            ==
-            "fraction"
-        ):
-
-            result.extend(
-                get_all_elements(
-                    element.get(
-                        "numerator",
-                        []
-                    )
-                )
-            )
-
-            result.extend(
-                get_all_elements(
-                    element.get(
-                        "denominator",
-                        []
-                    )
-                )
-            )
-
-        # ----------------------------------------------------
-        # NORMAL ELEMENT
-        # ----------------------------------------------------
-
-        else:
-
-            result.append(
-                element
-            )
-
-    return result
-
-
-# ============================================================
-# FIND FORMULA ELEMENT
-# ============================================================
-
-def find_element(
-    elements,
-    element_id
-):
-    """
-    Find one formula element by its ID.
-
-    Works recursively inside fractions.
-    """
-
-    for element in elements:
-
-        if (
-            str(
-                element.get(
-                    "id"
-                )
-            )
-            ==
-            str(
-                element_id
-            )
-        ):
-
-            return element
-
-        if (
-            element.get(
-                "type"
-            )
-            ==
-            "fraction"
-        ):
-
-            # ------------------------------------------------
-            # NUMERATOR
-            # ------------------------------------------------
-
-            found = find_element(
-                element.get(
-                    "numerator",
-                    []
-                ),
-                element_id
-            )
-
-            if found:
-
-                return found
-
-            # ------------------------------------------------
-            # DENOMINATOR
-            # ------------------------------------------------
-
-            found = find_element(
-                element.get(
-                    "denominator",
-                    []
-                ),
-                element_id
-            )
-
-            if found:
-
-                return found
-
-    return None
-
-
-# ============================================================
-# GET DESCRIPTION MATCH ITEMS
-# ============================================================
-
-def get_description_match_items(
-    elements
-):
-    """
-    Find every variable or symbol that has a saved
-    meaning / description.
-
-    These are used for the second-stage test that appears
-    after a mastered formula is completed correctly.
-
-    Works recursively inside fractions.
-    """
-
-    result = []
-
-    for element in elements:
-
-        element_type = element.get(
-            "type",
-            ""
-        )
-
-        # ----------------------------------------------------
-        # FRACTION
-        # ----------------------------------------------------
-
-        if (
-            element_type
-            ==
-            "fraction"
-        ):
-
-            result.extend(
-                get_description_match_items(
-                    element.get(
-                        "numerator",
-                        []
-                    )
-                )
-            )
-
-            result.extend(
-                get_description_match_items(
-                    element.get(
-                        "denominator",
-                        []
-                    )
-                )
-            )
-
-            continue
-
-        # ----------------------------------------------------
-        # ONLY VARIABLES + SYMBOLS
-        # ----------------------------------------------------
-
-        if (
-            element_type
-            not in (
-                "variable",
-                "symbol",
-            )
-        ):
-
-            continue
-
-        element_id = str(
-            element.get(
-                "id",
-                ""
-            )
-        ).strip()
-
-        value = str(
-            element.get(
-                "value",
-                ""
-            )
-        ).strip()
-
-        meaning = str(
-            element.get(
-                "meaning",
-                ""
-            )
-        ).strip()
-
-        # ----------------------------------------------------
-        # MUST HAVE DESCRIPTION
-        # ----------------------------------------------------
-
-        if (
-            not element_id
-            or
-            not value
-            or
-            not meaning
-        ):
-
-            continue
-
-        result.append(
-            {
-                "id":
-                    element_id,
-
-                "type":
-                    element_type,
-
-                "value":
-                    value,
-
-                "meaning":
-                    meaning,
-            }
-        )
-
+        element_id = str(element.get("id", "")).strip()
+        value = str(element.get("value", "")).strip()
+        meaning = str(element.get("meaning", "")).strip()
+        if element_id and value and meaning:
+            result.append({"id": element_id, "type": element_type, "value": value, "meaning": meaning})
     return result
 
 

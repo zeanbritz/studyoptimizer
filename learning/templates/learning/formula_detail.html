@@ -3,6 +3,7 @@
 <html lang="en">
 
 <head>
+    <link rel="stylesheet" href="{% static 'css/formula-root.css' %}">
 
     <meta charset="UTF-8">
 
@@ -1114,96 +1115,7 @@
 
 
                         {% for element in formula_elements %}
-
-
-                            {% if element.type == "variable" %}
-
-
-                                <span class="formula-item" data-formula-variable="{{ element.value }}">
-                                    {{ element.value }}
-                                </span>
-
-
-                            {% elif element.type == "operator" %}
-
-
-                                <span class="formula-item">
-                                    {{ element.value }}
-                                </span>
-
-
-                            {% elif element.type == "number" %}
-
-
-                                <span class="formula-item">
-                                    {{ element.value }}
-                                </span>
-
-
-                            {% elif element.type == "symbol" %}
-
-
-                                <span class="formula-item">
-                                    {{ element.value }}
-                                </span>
-
-
-                            {% elif element.type == "fraction" %}
-
-
-                                <span class="formula-fraction">
-
-
-                                    <span class="fraction-top">
-
-
-                                        {% for item in element.numerator %}
-
-
-                                            <span
-                                                class="fraction-item{% if item.type == 'variable' %} formula-variable-item{% endif %}"
-                                                {% if item.type == 'variable' %}data-formula-variable="{{ item.value }}"{% endif %}
-                                            >
-                                                {{ item.value }}
-                                            </span>
-
-
-                                        {% endfor %}
-
-
-                                    </span>
-
-
-                                    <span class="fraction-line">
-                                    </span>
-
-
-                                    <span class="fraction-bottom">
-
-
-                                        {% for item in element.denominator %}
-
-
-                                            <span
-                                                class="fraction-item{% if item.type == 'variable' %} formula-variable-item{% endif %}"
-                                                {% if item.type == 'variable' %}data-formula-variable="{{ item.value }}"{% endif %}
-                                            >
-                                                {{ item.value }}
-                                            </span>
-
-
-                                        {% endfor %}
-
-
-                                    </span>
-
-
-                                </span>
-
-
-                            {% endif %}
-
-
+                            {% include "learning/partials/formula_piece.html" with mode="detail" %}
                         {% endfor %}
 
 

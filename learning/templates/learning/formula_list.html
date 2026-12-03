@@ -5,6 +5,7 @@
 <html lang="en">
 
 <head>
+    <link rel="stylesheet" href="{% static 'css/formula-root.css' %}">
 
     <meta charset="UTF-8">
 
@@ -1476,74 +1477,7 @@
                                 <div class="formula-row">
 
                                     {% for element in formula.formula_elements %}
-
-
-                                        {% if element.type == "fraction" %}
-
-
-                                            <div class="formula-fraction">
-
-
-                                                <div class="fraction-numerator">
-
-                                                    {% for item in element.numerator %}
-
-                                                        <span class="formula-element">
-
-                                                            {{ item.value }}
-
-                                                        </span>
-
-                                                    {% endfor %}
-
-                                                </div>
-
-
-                                                <div class="fraction-denominator">
-
-                                                    {% for item in element.denominator %}
-
-                                                        <span class="formula-element">
-
-                                                            {{ item.value }}
-
-                                                        </span>
-
-                                                    {% endfor %}
-
-                                                </div>
-
-
-                                            </div>
-
-
-                                        {% else %}
-
-
-                                            <span
-                                                class="
-                                                    formula-element
-
-                                                    {% if element.type == 'variable' %}
-                                                        formula-variable
-                                                    {% elif element.type == 'operator' %}
-                                                        formula-operator
-                                                    {% elif element.type == 'number' %}
-                                                        formula-number
-                                                    {% else %}
-                                                        formula-symbol
-                                                    {% endif %}
-                                                "
-                                            >
-
-                                                {{ element.value }}
-
-                                            </span>
-
-
-                                        {% endif %}
-
-
+                                        {% include "learning/partials/formula_piece.html" with mode="list" %}
                                     {% endfor %}
 
                                 </div>

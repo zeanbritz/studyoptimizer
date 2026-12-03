@@ -1,0 +1,50 @@
+{% if element.type == "radical" %}
+    <span class="formula-root" role="group" aria-label="Square root">
+        <span class="formula-root-sign" aria-hidden="true"></span>
+        <span class="formula-root-content">
+            {% for part in element.radicand %}
+                {% include "learning/partials/formula_piece.html" with element=part %}
+            {% endfor %}
+        </span>
+    </span>
+{% elif element.type == "fraction" %}
+    <span class="{% if mode == 'read' %}fraction{% else %}formula-fraction{% endif %}">
+        <span class="{% if mode == 'list' %}fraction-numerator{% else %}fraction-top{% endif %}">
+            {% for part in element.numerator %}
+                {% include "learning/partials/formula_piece.html" with element=part in_fraction=True %}
+            {% endfor %}
+        </span>
+        {% if mode == "detail" %}<span class="fraction-line"></span>{% endif %}
+        <span class="{% if mode == 'list' %}fraction-denominator{% else %}fraction-bottom{% endif %}">
+            {% for part in element.denominator %}
+                {% include "learning/partials/formula_piece.html" with element=part in_fraction=True %}
+            {% endfor %}
+        </span>
+    </span>
+{% elif mode == "detail" %}
+    <span class="{% if in_fraction %}fraction-item{% if element.type == 'variable' %} formula-variable-item{% endif %}{% else %}formula-item{% endif %}"
+          {% if element.type == 'variable' %}data-formula-variable="{{ element.value }}"{% endif %}>{{ element.value }}</span>
+{% elif mode == "list" %}
+    <span class="formula-element{% if not in_fraction %}{% if element.type == 'variable' %} formula-variable{% elif element.type == 'operator' %} formula-operator{% elif element.type == 'number' %} formula-number{% else %} formula-symbol{% endif %}{% endif %}">{{ element.value }}</span>
+{% elif mode == "read" %}
+    <span>{{ element.value }}</span>
+{% elif mode == "meanings" %}
+    {% if element.meaning and element.type == "variable" or element.meaning and element.type == "symbol" %}
+        <span class="formula-element description-inline-target" data-target-id="{{ element.id }}"
+              data-correct-description="{{ element.meaning }}" data-symbol="{{ element.value }}">{{ element.value }}</span>
+    {% else %}
+        <span class="formula-element">{{ element.value }}</span>
+    {% endif %}
+{% elif element.id|stringformat:"s" in hidden_ids %}
+    {% if mode == "result" %}
+        <input type="text" value="{{ element.submitted_answer }}"
+               class="answer-input answer-input--review {% if element.answer_is_correct %}answer-input--correct{% else %}answer-input--wrong{% endif %}"
+               aria-label="Your submitted answer: {{ element.submitted_answer }}. {% if element.answer_is_correct %}Correct{% else %}Incorrect{% endif %}."
+               aria-invalid="{% if element.answer_is_correct %}false{% else %}true{% endif %}" readonly>
+    {% else %}
+        <input type="text" name="answer_{{ element.id }}" class="answer-input" autocomplete="off" required>
+        <input type="hidden" name="hidden_element_id" value="{{ element.id }}">
+    {% endif %}
+{% else %}
+    <span class="formula-element">{{ element.value }}</span>
+{% endif %}
