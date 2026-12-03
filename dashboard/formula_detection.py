@@ -8,8 +8,8 @@ import unicodedata
 from uuid import uuid4
 
 from .pdf_text import (
-    NUMBERED_HEADING, bullet_text, clean, exercise_context,
-    is_non_instructional_page, taught_heading,
+    NUMBERED_HEADING, VERBAL_GLOSS, bullet_text, clean, exercise_context,
+    is_non_instructional_page, short_heading, taught_heading,
 )
 
 
@@ -324,12 +324,60 @@ def _worked_mean(equation, heading):
     return ""
 
 
+LEGEND_ENTRY = re.compile(r"^([^\W\d]\w{0,15})\s*=\s*([A-Za-z][^=]{3,90})$")
+UNIT_FACTOR = re.compile(r"^([^\W\d]\w*)\s*=\s*([^\W\d]\w*)\s+1\s*-\s*([^\W\d]\w*)$")
+
+
+def _formula_legends(lines):
+    """Associate a printed 'Where:' symbol legend with its preceding equation."""
+    legends, entries = {}, set()
+    for index, raw in enumerate(lines):
+        if clean(raw).casefold() not in {"where:", "where"}:
+            continue
+        anchor = next((j for j in range(index - 1, max(-1, index - 5), -1) if lines[j].strip()), None)
+        if anchor is None or "=" not in lines[anchor]:
+            continue
+        meanings = {}
+        for j in range(index + 1, min(index + 13, len(lines))):
+            line = clean(lines[j])
+            if not line and not meanings:
+                continue
+            entry = LEGEND_ENTRY.fullmatch(_normalise_equation(bullet_text(line) or line))
+            if not entry:
+                break
+            meanings[entry[1]] = entry[2].rstrip(".")
+            entries.add(j)
+        if meanings:
+            legends[anchor] = meanings
+    return legends, entries
+
+
+def _restore_tax_factor(equation, meanings, *, tax_example):
+    """Restore missing grouping only when the source identifies the tax factor."""
+    match = UNIT_FACTOR.fullmatch(_normalise_equation(equation))
+    if not match:
+        return equation
+    result, base, rate = match.groups()
+    if (
+        meanings.get(result, "").lower().startswith("after-tax ")
+        and meanings.get(base, "").lower().startswith("pre-tax ")
+        and (
+            re.search(r"\btax rate\b", meanings.get(rate, ""), re.I)
+            or rate == "t" and rate not in meanings and tax_example
+        )
+    ):
+        return f"{result} = {base} * (1 - {rate})"
+    return equation
+
+
 def find_formula_candidates(page_text, page_number):
     """Find editable formula suggestions; never write to the database."""
     lines, restored = layout_equations(page_text)
     if is_non_instructional_page(lines):
         return []
     candidates = []
+    legends, legend_entries = _formula_legends(lines)
+    tax_example = any(re.search(r"\btax\b[^=]*=\s*\d+(?:\.\d+)?\s*%", raw, re.I) for raw in lines)
     _, solution = exercise_context(lines)
     heading = None
     local_heading = ""
@@ -338,7 +386,7 @@ def find_formula_candidates(page_text, page_number):
     for index, raw_line in enumerate(lines):
         line = clean(raw_line)
         line = NAMES_WITH_UNIT.sub("", line)
-        if not line:
+        if not line or index in legend_entries:
             continue
         context, previous = previous, line
         if solution and index in restored:
@@ -351,6 +399,11 @@ def find_formula_candidates(page_text, page_number):
             step_title = step.group(1)
             continue
         line = bullet_text(line) or line
+        if VERBAL_GLOSS.fullmatch(line):
+            continue
+        meanings = legends.get(index, {})
+        if meanings:
+            line = _restore_tax_factor(line, meanings, tax_example=tax_example)
         if "=" not in line and (label := NUMBERED_HEADING.fullmatch(context)):
             terms = re.split(r"\s+[+−–*/-]\s+", line)
             if len(terms) >= 2 and all(_is_quantity(term.strip()) for term in terms):
@@ -377,7 +430,7 @@ def find_formula_candidates(page_text, page_number):
             if (parts[0] != "0" and NUMERIC_WORKING.fullmatch(parts[0])) or (
                 len(parts) > 1 and NUMERIC_WORKING.fullmatch(parts[1])
                 and (
-                    solution or len(parts[0].split()) > 1 or re.search(r"[%/()]", parts[0])
+                    solution or "%" in parts[1] or len(parts[0].split()) > 1 or re.search(r"[%/()]", parts[0])
                     or re.search(r"\d\s*[-+*/]\s*\d", parts[1])
                 )
             ):
@@ -395,7 +448,11 @@ def find_formula_candidates(page_text, page_number):
         for equation, structure in equations:
             lhs = equation.split("=", 1)[0].strip()
             title = f"{heading} ({lhs})" if heading else f"{lhs} equation"
-            if lhs.casefold() == "expected return" and context.casefold().startswith("for real estate,"):
+            if meaning := meanings.get(_normalise_equation(lhs)):
+                title = meaning[:1].upper() + meaning[1:]
+                if title in {"After-tax risk", "After-tax value"} and short_heading(context) and not context.endswith(":"):
+                    title = context
+            elif lhs.casefold() == "expected return" and context.casefold().startswith("for real estate,"):
                 title = "Real estate expected return"
             elif index in restored and step_title:
                 title = step_title

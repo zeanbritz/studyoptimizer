@@ -1,6 +1,7 @@
 """Shared text and layout signals used by the PDF study detectors."""
 
 import re
+from bisect import bisect_right
 
 
 BULLET = re.compile(r"^[\u2022\u25cf\u25aa\u25e6\u2023\u25a0\ufffd*]\s*(.+)$|^[-\u2013]\s+(.+)$")
@@ -13,7 +14,8 @@ METADATA = re.compile(
 )
 CALLOUT = re.compile(
     r"^(?P<label>study note|key idea|key takeaway|important exam (?:point|tip)|exam (?:tip|point|trap|shortcut)|"
-    r"important (?:data issue|relationship)|central theme|key principle|conclusion|"
+    r"important (?:data issue|relationship|insight|point)|central theme|key principle|conclusion|"
+    r"n\.?b\.?|"
     r"investor.s decision|"
     r"important|implication|note|warning|remember|interpretation|TL;?DR|"
     r"the chapter in one sentence|core relationship|most to least accurate|best conclusion|"
@@ -34,8 +36,23 @@ def segments(raw):
     """Locate the text runs of an aligned row without losing their columns."""
     return [
         (match.start(), clean(match.group()))
-        for match in re.finditer(r"\S(?:.*?\S)?(?=(?: {2,}|\t+)|$)", raw.rstrip())
+        for match in re.finditer(r"\S+(?: \S+)*", raw)
     ]
+
+
+def aligned_cells(raw, starts):
+    """Place text runs in the visible columns with modest rounding tolerance."""
+    cells = [""] * (len(starts) + 1)
+    for position, value in segments(raw):
+        index = bisect_right(starts, position + 2)
+        cells[index] = " ".join(filter(None, (cells[index], value)))
+    return cells
+
+
+VERBAL_GLOSS = re.compile(
+    r"^(?P<term>[A-Za-z][A-Za-z ]{3,60})\s*=\s*"
+    r"(?P<body>(?:[\w-]+\s+){2,7}(?:capacity|ability|tendency))\.?$", re.I,
+)
 
 
 def bullet_text(line):

@@ -6,11 +6,11 @@ structured study material. Every result remains a draft for human review.
 """
 
 import re
-from bisect import bisect_right
+from decimal import Decimal
 from itertools import combinations
 
 from .pdf_text import (
-    CALLOUT, FURNITURE, ORDINAL, QUESTION, SECTION, bullet_text,
+    CALLOUT, FURNITURE, ORDINAL, QUESTION, SECTION, aligned_cells as _comparison_cells, bullet_text,
     clean as _clean, exercise_context, is_non_instructional_page,
     segments as _segments, short_heading, taught_heading,
 )
@@ -45,13 +45,14 @@ SUBHEADING = re.compile(
 INTERPRETIVE = re.compile(
     r"^(?:therefore,|what matters is|these reduce|trend growth serves as|"
     r"most commonly used by|we can conclude that|this makes|analysts must|"
+    r"taxes reduce both|the economic value of|merely earning|"
     r".{3,90}\b(?:therefore tend to|form the foundation|is intended to be|"
     r"is typically linked to|is most useful for|depends on whether|result from|"
     r"directly is as difficult|exert strong|seeks the highest|until .{3,70} equalized)\b)", re.I,
 )
 TABLE_FIRST_COLUMNS = {
     "feature", "criterion", "criteria", "type", "component", "approach",
-    "decision", "investment", "measure", "variable", "metric", "asset class",
+    "decision", "investment", "measure", "variable", "metric", "asset class", "stage",
 }
 STEP_TABLE_FIRST_COLUMNS = {
     "step", "steps", "step number", "step no", "number", "numbered step", "no",
@@ -480,6 +481,32 @@ def _ordered_actions(lines, page_number):
             yield _candidate(topic or label, page_number, steps=[_entry(entry) for entry in entries[:MAX_ITEMS]])
 
 
+AFTER_TAX_EXAMPLE = re.compile(
+    r"^(?P<label>after.tax (?:return|volatility|standard deviation))\s*[:=]\s*"
+    r"(?P<base>\d{1,6}(?:\.\d{1,6})?%?)\s*(?:[×*]\s*)?\(?\s*1\s*[-−]\s*"
+    r"(?P<rate>\d{1,6}(?:\.\d{1,6})?%?)\s*\)?\s*=\s*(?P<after>\d{1,6}(?:\.\d{1,6})?)\s*%$",
+    re.I,
+)
+
+
+def _after_tax_examples(lines):
+    """Keep worked examples with a stated result consistent with the inputs."""
+    def percentage(value):
+        if value.endswith("%"):
+            return Decimal(value[:-1])
+        return Decimal(value) * 100
+
+    for raw in lines:
+        match = AFTER_TAX_EXAMPLE.fullmatch(_clean(raw))
+        if not match:
+            continue
+        base = percentage(match["base"])
+        rate = percentage(match["rate"])
+        after = Decimal(match["after"])
+        if 0 <= rate <= 100 and (base * (1 - rate / 100)).quantize(Decimal(1).scaleb(after.as_tuple().exponent)) == after:
+            yield match["label"].capitalize(), base, rate, after
+
+
 def find_step_candidates(page_text, page_number, *, normalised_lines=None):
     """Keep actionable sequences and step tables apart from numbered lists."""
     lines = (page_text or "").splitlines()
@@ -539,6 +566,17 @@ def find_step_candidates(page_text, page_number, *, normalised_lines=None):
             found.append(inferred)
     if not solution:
         found.extend(_ordered_actions(lines, page_number))
+        if checks := _goal_check_steps(lines, page_number):
+            found.append(checks)
+        if method := _stated_loss_harvesting(lines, page_number):
+            found.append(method)
+        for label, _, _, _ in _after_tax_examples(lines):
+            quantity = label.removeprefix("After-tax ")
+            found.append(_candidate(f"Calculate {label.lower()}", page_number, steps=[
+                {"text": f"Identify the pre-tax {quantity}", "description": ""},
+                {"text": "Work out the share retained after tax", "description": "Subtract the tax rate from one."},
+                {"text": "Multiply by the retained share", "description": f"Use this to adjust the pre-tax {quantity}."},
+            ]))
     return found
 
 
@@ -547,7 +585,7 @@ def _note_body(lines, start, initial=""):
     for raw in lines[start:]:
         line = _clean(raw)
         if not line:
-            if content:
+            if content and not content[-1].endswith(":"):
                 break
             continue
         if _is_boundary(line) and not (not content and line.endswith(":") and not CALLOUT.fullmatch(line)):
@@ -582,10 +620,24 @@ def find_note_candidates(page_text, page_number):
         if topic:
             current_topic, local_topic = topic.group(1), ""
             continue
+        if context.casefold().startswith("question:") and line.casefold().startswith("answer:"):
+            answer = _note_body(lines, index + 1, line.split(":", 1)[1].strip())
+            if answer:
+                found.append(_candidate(context.split(":", 1)[1].strip(), page_number, content=answer))
+            continue
+        if line.casefold().startswith("example:") and len(line.split()) >= 10:
+            body = _note_body(lines, index + 1, line.split(":", 1)[1].strip())
+            if len(body) >= 50:
+                found.append(_candidate(f"{local_topic or current_topic or 'Worked example'} — Example", page_number, content=body))
+            continue
         match = CALLOUT.fullmatch(line)
         if match:
             label = match.group("label").replace(";", ":")
             body = _note_body(lines, index + 1, match.group("body") or "")
+            context_start = next((j for j in range(index + 1, min(index + 5, len(lines))) if lines[j].strip()), None)
+            if not match.group("body") and context_start is not None:
+                if listing := _indented_list(lines, context_start):
+                    body = f"{_clean(lines[context_start])} {' '.join(listing)}"
             if label.casefold() == "important data issue" and body.endswith("Smoothed"):
                 effects = next((i for i in range(index + 1, min(len(lines), index + 8))
                                 if _clean(lines[i]).casefold() == "result:"), None)
@@ -611,6 +663,12 @@ def find_note_candidates(page_text, page_number):
                 local_topic = topic
     for topic, parts in grouped.items():
         found.append(_candidate(f"{topic} notes", page_number, content="\n\n".join(parts)))
+    for label, base, rate, after in _after_tax_examples(lines):
+        quantity = label.removeprefix("After-tax ")
+        found.append(_candidate(
+            f"{label}: {base.normalize():f}% before tax", page_number,
+            content=f"A pre-tax {quantity} of {base.normalize():f}% becomes {after:f}% at a tax rate of {rate.normalize():f}%.",
+        ))
     return found
 
 
@@ -623,16 +681,6 @@ def _table_title(lines, header_index, first_column):
         if COMPARISON_HEADING.fullmatch(title):
             return title
     return f"{first_column.capitalize()} comparison" if first_column else "Comparison"
-
-
-def _comparison_cells(raw, starts):
-    """Split at visible column starts, tolerating slight layout rounding."""
-    parts = _segments(raw)
-    cells = [""] * (len(starts) + 1)
-    for position, value in parts:
-        index = bisect_right(starts, position + 2)
-        cells[index] = " ".join(filter(None, (cells[index], value)))
-    return cells
 
 
 def _table_candidate(lines, header_index, page_number):
@@ -984,6 +1032,182 @@ def _ranked_outcome_steps(lines, page_number):
     return None
 
 
+def _labelled_table_rows(lines, starts):
+    """Join wrapped cells without letting text spill into its neighbour."""
+    rows = []
+    for raw in lines:
+        if not raw.strip():
+            if rows:
+                break
+            continue
+        cells = _comparison_cells(raw, starts)
+        if cells[0] and any(cells[1:]):
+            rows.append(cells)
+            if len(rows) >= MAX_ITEMS:
+                break
+        elif rows and not cells[0] and any(cells[1:]):
+            for i, text in enumerate(cells[1:], 1):
+                if text:
+                    joiner = "" if rows[-1][i].endswith("-") and text[0].islower() else " "
+                    rows[-1][i] = f"{rows[-1][i]}{joiner}{text}".strip()
+        else:
+            break
+    return rows
+
+
+CONTRAST_HEADERS = (
+    (r"highly liquid", r"less liquid", "Asset liquidity", "Examples"),
+    (r"longer (?:time )?horizons?", r"shorter (?:time )?horizons?", "Investment time horizon", "Portfolio implications"),
+    (r"why not [a-z]\??", r"why not [a-z]\??", "Allocation alternatives", "Reason"),
+)
+ROW_MAPPINGS = {
+    ("investor", "liquidity need"): ("Investor liquidity needs", "Liquidity need"),
+    ("investment return type", "typical tax treatment"): ("Tax treatment of investment returns", "Typical tax treatment"),
+    ("asset type", "preferred location"): ("Asset location", "Asset examples"),
+    ("country", "restriction"): ("Illustrative regulatory restrictions", "Restriction"),
+}
+
+
+def _layout_comparisons(lines, page_number):
+    """Read labelled grids, explicit contrasts, and tables with three options."""
+    for i, raw in enumerate(lines):
+        header = _segments(raw)
+        labels = [value.rstrip(":") for _, value in header]
+        keys = tuple(_table_header_key(value) for value in labels)
+        if len(header) == 2:
+            starts = [header[1][0]]
+            rows = _labelled_table_rows(lines[i + 1:i + 26], starts)
+            if len(rows) < 2:
+                continue
+            if spec := ROW_MAPPINGS.get(keys):
+                title, metric = spec
+                if keys[1] == "preferred location":
+                    locations = {}
+                    for asset, location in rows:
+                        locations.setdefault(location, []).append(asset)
+                    entries = [(name, {metric: "\n".join(assets)}) for name, assets in locations.items()]
+                    yield from _pairs(title, entries[:4], page_number)
+                else:
+                    entries = [(label, {metric: value}) for label, value in rows]
+                    for first, second in zip(entries, entries[1:]):
+                        yield from _pairs(title, (first, second), page_number)
+                continue
+            for left, right, title, metric in CONTRAST_HEADERS:
+                if re.fullmatch(left, labels[0], re.I) and re.fullmatch(right, labels[1], re.I):
+                    yield _candidate(title, page_number, columns=labels, rows=[{
+                        "name": metric,
+                        "cells": ["\n".join(row[col] for row in rows)[:2000] for col in range(2)],
+                    }])
+            continue
+
+        if not 4 <= len(header) <= 6:
+            continue
+        is_bias_table = keys[:2] == ("bias", "definition")
+        if not is_bias_table and keys[0] not in TABLE_FIRST_COLUMNS:
+            continue
+        starts = [position for position, _ in header[1:]]
+        rows = _labelled_table_rows(lines[i + 1:i + 26], starts)
+        if len(rows) < 2:
+            continue
+        if is_bias_table:
+            entries = [
+                (row[0], {name: value for name, value in zip(labels[1:], row[1:]) if value})
+                for row in rows
+            ]
+            for first, second in zip(entries, entries[1:]):
+                yield from _pairs("Behavioural biases", (first, second), page_number)
+        else:
+            title = _table_title(lines, i, labels[0])
+            entries = [
+                (label, {row[0]: row[col] for row in rows if row[col]})
+                for col, label in enumerate(labels[1:], 1)
+            ]
+            for item in _pairs(title, entries, page_number):
+                if len(item["rows"]) >= 2:
+                    yield item
+
+
+def _goal_check_steps(lines, page_number):
+    """Convert an explicit check-and-act rule into a procedure with its evidence."""
+    for index, raw in enumerate(lines):
+        intro = _clean(raw)
+        if not re.search(r"\b(?:look|check) for (?:material|significant) changes in\s*:$", intro, re.I):
+            continue
+        checks = []
+        for raw in lines[index + 1:index + 12]:
+            line = _clean(raw)
+            if not line:
+                continue
+            mark = _marker(raw)
+            if not mark or not short_heading(mark[1]):
+                break
+            checks.append(mark[1])
+        if len(checks) < 2:
+            continue
+        follow = [_clean(raw) for raw in lines[index + 1:index + 18] if raw.strip()]
+        condition = next((i for i, text in enumerate(follow) if re.match(r"^if any\b", text, re.I)), None)
+        if condition is None or condition + 1 >= len(follow):
+            continue
+        action = follow[condition + 1]
+        if not re.match(r"^(?:conduct|commission|perform|run)\b", action, re.I):
+            continue
+        return _candidate("When to run a new allocation study", page_number, steps=[
+            {"text": f"Check for changes in {check.lower()}", "description": ""} for check in checks
+        ] + [{"text": action[:255], "description": follow[condition][:500]}])
+    return None
+
+
+def _stated_loss_harvesting(lines, page_number):
+    """Use the actual sale-and-offset sequence when it is described in prose."""
+    page_text = " ".join(_clean(raw) for raw in lines if raw.strip())
+    match = re.search(
+        r"\btax.loss harvesting is the deliberate sale of (.{5,100}?) at a loss "
+        r"to generate (.{5,80}?) that can be used to (offset [^.]{8,160})\.",
+        page_text, re.I,
+    )
+    if not match:
+        return None
+    return _candidate("Tax-loss harvesting", page_number, steps=[
+        {"text": f"Sell {match[1]} at a loss", "description": f"This generates {match[2]}."},
+        {"text": match[3][:1].upper() + match[3][1:], "description": f"Use {match[2]}."},
+    ])
+
+
+def _allocation_contrasts(lines, page_number):
+    """Use the PDF's paired allocation descriptions, where both sides are present."""
+    headings = {}
+    for i, raw in enumerate(lines):
+        label = _clean(raw)
+        match = re.fullmatch(r"(strategic|tactical) asset allocation \(([A-Z]{2,})\)", label, re.I)
+        if match and i + 1 < len(lines):
+            first_line = _clean(lines[i + 1])
+            if first_line.startswith(match[2] + " "):
+                body = _note_body(lines, i + 2, first_line)
+                headings[match[1].casefold()] = (label, body)
+    if len(headings) == 2:
+        pairs = [headings[key] for key in ("strategic", "tactical")]
+        yield _candidate("Strategic vs tactical asset allocation", page_number,
+                         columns=[label for label, _ in pairs],
+                         rows=[{"name": "Purpose and time horizon", "cells": [body for _, body in pairs]}])
+
+    investors = {}
+    for i, raw in enumerate(lines):
+        label = _clean(raw)
+        if not re.fullmatch(r"(?:taxable|tax.exempt) investors?", label, re.I):
+            continue
+        metrics = {}
+        for data in lines[i + 1:i + 6]:
+            match = re.fullmatch(r"([^:=]+?)\s*[:=]\s*(.+)", _clean(data))
+            if not match or "?" in match[1]:
+                break
+            key = re.sub(r"^equivalent\s+", "", match[1], flags=re.I)
+            metrics[key] = match[2]
+        if metrics:
+            investors[label] = metrics
+    if len(investors) == 2:
+        yield from _pairs("Rebalancing bands", list(investors.items()), page_number)
+
+
 def find_comparison_candidates(layout_text, page_number):
     """Find aligned three-column tables and paired 'versus' explanations."""
     lines = (layout_text or "").splitlines()
@@ -994,6 +1218,8 @@ def find_comparison_candidates(layout_text, page_number):
         return found
     found.extend(_text_comparisons(lines, page_number))
     found.extend(_worked_outcome_comparisons(lines, page_number))
+    found.extend(_layout_comparisons(lines, page_number))
+    found.extend(_allocation_contrasts(lines, page_number))
     for index in range(len(lines)):
         table = _table_candidate(lines, index, page_number)
         if table:

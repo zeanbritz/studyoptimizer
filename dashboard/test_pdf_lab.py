@@ -124,6 +124,23 @@ class DefinitionDetectionTests(SimpleTestCase):
         )
         self.assertEqual(find_definition_candidates(exercise, 12), [])
 
+    def test_wrapped_bias_table_definitions_do_not_include_impact_or_mitigation(self):
+        def row(bias, meaning, impact, mitigation):
+            return f"{bias:28}{meaning:36}{impact:34}{mitigation}"
+
+        page = "\n".join([
+            row("Bias", "Definition", "Portfolio Impact", "Mitigation"),
+            row("Loss Aversion", "Fear losses more than", "Too conservative", "Counter with"),
+            row("", "equivalent gains", "portfolios", "a policy"),
+            row("Framing Bias", "React to the way a choice is", "Inconsistent preferences", "Compare measures"),
+            row("", "presented", "", ""),
+        ])
+        candidates = find_definition_candidates(page, 14)
+        self.assertEqual([(c["term"], c["definition"]) for c in candidates], [
+            ("Loss Aversion", "Fear losses more than equivalent gains"),
+            ("Framing Bias", "React to the way a choice is presented"),
+        ])
+
 
 class FormulaDetectionTests(SimpleTestCase):
     def test_short_equations_are_editable(self):
@@ -217,6 +234,23 @@ class FormulaDetectionTests(SimpleTestCase):
         candidates = find_formula_candidates(text, 9)
         self.assertEqual([option["equation"] for option in candidates], [
             "Equal-Weighted Portfolio Return = Sum of Asset Returns / Number of Investments",
+        ])
+
+    def test_formula_legends_and_example_rates_are_not_equations(self):
+        page = (
+            "Tax adjustment\n"
+            "Coupon = 3%\n"
+            "After-tax return\n"
+            "𝑟𝑎𝑡 = 𝑟𝑝𝑡 1 − 𝑡\n"
+            "Where:\n"
+            " • 𝑟𝑎𝑡 = after-tax return\n"
+            " • 𝑟𝑝𝑡 = pre-tax return\n"
+            " • 𝑡 = tax rate\n"
+            "Human capital = Future earnings capacity."
+        )
+        candidates = find_formula_candidates(page, 9)
+        self.assertEqual([(item["title"], item["equation"]) for item in candidates], [
+            ("After-tax return", "rat = rpt * (1 - t)"),
         ])
 
 
@@ -443,6 +477,48 @@ class StructuredDetectionTests(SimpleTestCase):
         self.assertEqual(items[0]["columns"], ["Export Flows", "Capital Flows"])
         self.assertEqual(items[0]["rows"][0]["cells"][0], "Usually change gradually over several periods.")
         self.assertIn("React to rate changes.", items[0]["rows"][0]["cells"][1])
+
+    def test_comparison_keeps_single_letter_option_columns_separate(self):
+        def row(label, a, b, c):
+            return f"{label:30}{a:15}{b:15}{c}"
+
+        page = "\n".join([
+            "Question 1: Which plan fits?",
+            row("Asset Class", "A", "B", "C"),
+            row("Equities", "60%", "70%", "80%"),
+            row("Bonds", "40%", "30%", "20%"),
+        ])
+        results = find_comparison_candidates(page, 15)
+        self.assertEqual([item["columns"] for item in results], [["A", "B"], ["A", "C"], ["B", "C"]])
+        self.assertEqual([item["rows"][0]["cells"] for item in results], [
+            ["60%", "70%"], ["60%", "80%"], ["70%", "80%"],
+        ])
+
+    def test_conditional_allocation_procedure_requires_an_explicit_action(self):
+        source = (
+            "4. Revising the Strategic Asset Allocation\n"
+            "Exam Tip:\n"
+            "When reviewing the portfolio, look for material changes in:\n"
+            "1. Goals\n2. Constraints\n3. Beliefs\n"
+            "If any of these have changed significantly:\n"
+            "Conduct a new asset allocation study."
+        )
+        result = find_step_candidates(source, 19)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(len(result[0]["steps"]), 4)
+        self.assertEqual(result[0]["steps"][-1]["text"], "Conduct a new asset allocation study.")
+        self.assertEqual(find_step_candidates(source.replace("Conduct a new asset allocation study.", ""), 19), [])
+
+    def test_worked_tax_example_checks_the_printed_result_before_reusing_it(self):
+        page = "After-tax return: 0.03   1 − 0.40   = 1.8%"
+        notes = find_note_candidates(page, 6)
+        steps = find_step_candidates(page, 6)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(len(steps[0]["steps"]), 3)
+        self.assertIn("3% becomes 1.8% at a tax rate of 40%", notes[0]["content"])
+        wrong = page.replace("1.8%", "8%")
+        self.assertEqual(find_note_candidates(wrong, 6), [])
+        self.assertEqual(find_step_candidates(wrong, 6), [])
 
 
 class PdfImageOcrLimitTests(SimpleTestCase):

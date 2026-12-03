@@ -3,7 +3,7 @@
 import re
 
 from .pdf_text import (
-    CALLOUT, METADATA, ORDINAL, bullet_text, exercise_context,
+    CALLOUT, METADATA, ORDINAL, VERBAL_GLOSS, aligned_cells, bullet_text, exercise_context,
     is_non_instructional_page, segments, short_heading, taught_heading,
 )
 
@@ -13,7 +13,7 @@ COLON = re.compile(r"^(?P<term>.{2,85}?)\s*:\s*(?P<body>.{15,})$")
 DASH = re.compile(r"^(?P<term>.{2,85}?)\s+[\u2013\u2014-]\s+(?P<body>.{15,})$")
 SENTENCE = re.compile(
     r"^(?P<term>[A-Z][\w'()/-]*(?:\s+[\w'()/-]+){0,5}?)\s+"
-    r"(?P<link>is|are|means|refers\s+to|describes|measures|estimates?|incorporates?)\s+(?P<body>.+)$"
+    r"(?P<link>is|are|means|refers\s+to|describes|measures|estimates?|incorporates?|allows)\s+(?P<body>.+)$"
 )
 SECTION = re.compile(r"^(definitions|glossary|key terms|key vocabulary)\s*:?$", re.I)
 OTHER_SECTION = re.compile(
@@ -23,6 +23,7 @@ OTHER_SECTION = re.compile(
 EXCLUDED_TERMS = re.compile(
     r"^(?:example|exercise|chapter|figure|table|page|summary|note|tip|"
     r"question|answer|learning outcome|the|this|these|those|it|we|they|when|a|an|"
+    r"(?:goal|scenario|case|option|recommendation)\s+\d+|"
     r"presenter|date|instructor|what matters|implication|step|exam (?:tip|point)|"
     r"tl;?dr|interpretation|exam trap|first pass|second pass|third pass|final pass|"
     r"return not)\b",
@@ -31,7 +32,8 @@ EXCLUDED_TERMS = re.compile(
 DEFINITION_PREDICATE = re.compile(
     r"^(?:the (?:process|movement|change|speed|amount|rate|time|value|measure|tendency|"
     r"difference|ratio|total|sum|weighted|method|practice|ability|fraction|price|"
-    r"degree|return|result|distance|attractive|portion|risk|spread)|a|an|"
+    r"degree|return|result|distance|attractive|portion|risk|spread|period|deliberate sale)|a|an|"
+    r"(?:the )?investor.s long.term target|(?:government|publicly).owned|"
     r"(?:(?:economic|statistical) )?forecasts?|expectations|estimates|"
     r"the most commonly (?:quoted|used)|defined as|calculated as|used to measure)\b", re.I,
 )
@@ -54,7 +56,7 @@ GLOSS_CLAUSE = re.compile(
 )
 TABLE_TERM_HEADERS = {
     "term", "terms", "key term", "key terms", "concept", "concepts",
-    "word", "words", "vocabulary", "terminology",
+    "word", "words", "vocabulary", "terminology", "bias", "biases",
 }
 TABLE_MEANING_HEADERS = {
     "meaning", "meanings", "definition", "definitions", "description",
@@ -86,15 +88,12 @@ def _column_segments(raw):
                 pieces.append((position + leading_space, cleaned))
             position += len(piece) + 1
         return pieces
-    return [
-        (match.start(), _clean(match.group()))
-        for match in re.finditer(r"\S(?:.*?\S)?(?=(?: {2,}|\t+)|$)", raw.rstrip())
-    ]
+    return segments(raw)
 
 
 def _definition_table_header(raw):
     segments = _column_segments(raw)
-    if len(segments) != 2:
+    if not 2 <= len(segments) <= 6:
         return None
     headers = [_header_key(value) for _, value in segments]
     if (
@@ -113,7 +112,7 @@ def _table_definition_candidates(lines, page_number):
         if not header:
             continue
 
-        second_column_start = header[1][0]
+        starts = [position for position, _ in header[1:]]
         delimiter = "\t" if "\t" in raw else "|" if "|" in raw else ""
         current = None
         rows = []
@@ -124,13 +123,11 @@ def _table_definition_candidates(lines, page_number):
             if SECTION.match(line) or OTHER_SECTION.match(line):
                 break
 
-            if delimiter:
-                cells = row_raw.split(delimiter, 1)
-                term = _clean(cells[0])
-                meaning = _clean(cells[1]) if len(cells) == 2 else ""
-            else:
-                term = _clean(row_raw[:second_column_start])
-                meaning = _clean(row_raw[second_column_start:])
+            cells = (
+                row_raw.strip("|").split(delimiter) if delimiter
+                else aligned_cells(row_raw, starts)
+            )
+            term, meaning = (_clean(cell) for cell in cells[:2]) if len(cells) >= 2 else ("", "")
             if term and meaning and _valid_term(term):
                 if current:
                     rows.append(current)
@@ -138,11 +135,8 @@ def _table_definition_candidates(lines, page_number):
                 if len(rows) >= MAX_TABLE_ROWS:
                     break
                 continue
-
-            # Long meanings sometimes wrap beneath their own column. Keep only
-            # a clearly indented continuation, never a new prose paragraph.
             if current and not term and meaning:
-                combined = f"{current['definition']} {meaning}".strip()
+                combined = f"{current['definition']} {meaning}"
                 if len(combined) <= 1200:
                     current["definition"] = combined
                     continue
@@ -191,7 +185,7 @@ HEADING_EXPLANATION = re.compile(
 TERM_SUFFIX = re.compile(
     r"\b(?:models?|methods?|approach|estimation|estimators?|clustering|smoothing|premium|risks?|"
     r"spreads?|theory|rate|yield|flows?|matrix|trade|persistence|sustainability|overshooting|"
-    r"mean|growth|returns?)\b", re.I,
+    r"mean|growth|returns?|funds?|horizons?|constraints?|allocation|rebalancing)\b", re.I,
 )
 COMPOSITION = re.compile(r"^(?:combines|consists of|is made up of|linked to|driven by):$", re.I)
 
@@ -293,6 +287,10 @@ def find_definition_candidates(page_text, page_number):
         if _data_row(raw_lines[index - 1]) or NUMERIC_VALUE.match(line):
             previous = ""
             continue
+        if re.search(r"\s{12,}\S", raw_lines[index - 1].strip()):
+            # Two parallel captions are not a term and its definition.
+            previous = ""
+            continue
         context, previous = previous, line
         if not bullet_text(marked) and (heading := _term_heading(line)):
             last_heading = heading, index
@@ -317,6 +315,10 @@ def find_definition_candidates(page_text, page_number):
             in_glossary = False
             continue
         if CALLOUT.fullmatch(line) or METADATA.match(line) or ORDINAL.fullmatch(line):
+            continue
+
+        if glossary := VERBAL_GLOSS.fullmatch(line):
+            add(glossary["term"], glossary["body"])
             continue
 
         labelled = LABEL.match(line)
@@ -463,6 +465,9 @@ def find_definition_candidates(page_text, page_number):
                     lead = re.sub(r"\bthe:$", "", line, flags=re.I).rstrip(": ")
                     body = lead + " " + ", ".join(entries) + qualifier + "."
             term = re.sub(r"\s+(?:explicitly|typically|generally|often)$", "", sentence.group("term"), flags=re.I)
+            acronym = re.search(r"\(([A-Z]{2,8})\)$", context)
+            if acronym and acronym[1].casefold() == term.casefold():
+                term = context
             add(term, body)
             index += consumed
             continue
