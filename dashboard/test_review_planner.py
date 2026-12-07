@@ -561,24 +561,40 @@ class ReviewPlannerTests(TestCase):
             self.assertEqual(updated.study_targets["books"], original.study_targets["books"])
             self.assertEqual(updated.study_targets["deadlines"][0]["shortfall_minutes"], 0)
 
-    def test_outstanding_notes_are_all_assigned_once_with_or_without_an_exam(self):
+    def test_daily_notes_include_previous_reads_and_prioritize_lower_counts(self):
         today = timezone.localdate()
         self.set_daily_time("00:00")
         self.subject.exam_date = today + timedelta(days=30)
         self.subject.save(update_fields=["exam_date"])
-        notes = Note.objects.bulk_create([
-            Note(subject=subject, title=f"Note {number}", content="Study note")
-            for subject in (self.subject, self.other)
-            for number in range(8)
-        ])
-        Note.objects.create(
-            subject=self.subject, title="Already read", content="Study note",
-            last_studied_date=today - timedelta(days=1),
+        frequent = Note.objects.create(
+            subject=self.subject, title="Often read", content="Study note",
+            study_count=4, last_studied_date=today - timedelta(days=1),
+        )
+        first = Note.objects.create(subject=self.subject, title="Newer note", content="Study note")
+        other = Note.objects.create(
+            subject=self.other, title="Other subject", content="Study note",
+            study_count=1, last_studied_date=today - timedelta(days=1),
         )
 
         plan = get_daily_review_plan(self.user, today)
-        self.assertCountEqual(plan.study_targets["notes"], [note.pk for note in notes])
-        Note.objects.filter(pk__in=[note.pk for note in notes[:-1]]).update(last_studied_date=today)
-        self.assertEqual(list(remaining_study_notes(self.user, plan)), [notes[-1]])
+        self.assertCountEqual(plan.study_targets["notes"], [first.pk, frequent.pk, other.pk])
+
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("note_list", args=[self.subject.pk]),
+                                   {"mode": "subject_review", "review_origin": "standard"})
+        self.assertEqual(list(response.context["notes"]), [first, frequent])
+        reading_url = reverse("note_detail", args=[first.pk])
+        response = self.client.get(reading_url, {"mode": "subject_review", "review_origin": "standard", "start": 1})
+        self.assertEqual(response.context["next_note"], frequent)
+        for _ in range(2):
+            response = self.client.post(reading_url, {
+                "action": "next_note", "mode": "subject_review", "review_origin": "standard",
+            })
+            self.assertEqual(response.status_code, 302)
+        first.refresh_from_db()
+        self.assertEqual(first.study_count, 1)
+        self.assertEqual(first.last_studied_date, today)
+        self.assertEqual(list(remaining_study_notes(self.user, plan)), [other, frequent])
         tomorrow = get_daily_review_plan(self.user, today + timedelta(days=1))
-        self.assertEqual(tomorrow.study_targets["notes"], [notes[-1].pk])
+        self.assertCountEqual(tomorrow.study_targets["notes"], [first.pk, frequent.pk, other.pk])
+        self.assertEqual(list(remaining_study_notes(self.user, tomorrow)), [first, other, frequent])

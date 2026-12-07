@@ -672,6 +672,8 @@ class Note(models.Model):
     # STUDY TRACKING
     # ========================================================
 
+    study_count = models.PositiveIntegerField(default=0)
+
     last_studied_date = models.DateField(
         null=True,
         blank=True,

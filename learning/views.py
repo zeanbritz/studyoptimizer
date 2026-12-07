@@ -6,6 +6,7 @@ from django.views.decorators.http import require_POST
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 from django.db import transaction
+from django.db.models import F
 
 import json
 import random
@@ -38,6 +39,7 @@ from dashboard.models import (
     SubjectRevisionPlan,
 )
 from dashboard.review_planner import (
+    NOTE_REVIEW_ORDER,
     final_exam_dates, get_daily_review_plan, remaining_review_ids, remaining_study_notes,
     study_minutes_between, subject_study_window, weekly_minutes,
 )
@@ -6483,6 +6485,7 @@ def note_list(
             notes = notes.filter(pk__in=remaining_study_notes(request.user, plan).values("pk"))
         else:
             notes = notes.exclude(last_studied_date=timezone.localdate())
+        notes = notes.order_by(*NOTE_REVIEW_ORDER)
 
     # ========================================================
     # RENDER
@@ -6870,6 +6873,9 @@ def note_detail(
             )
         )
 
+        if daily_notes and request.session.get(f"{queue_key}_day") != today.isoformat():
+            queue = []
+
         # ----------------------------------------------------
         # CREATE A NEW REVIEW QUEUE
         # ----------------------------------------------------
@@ -6886,7 +6892,7 @@ def note_detail(
             if daily_notes:
                 plan = get_daily_review_plan(request.user, today)
                 notes = remaining_study_notes(request.user, plan).filter(subject=subject)
-            queue = list(notes.order_by("created", "pk").values_list("pk", flat=True))
+            queue = list(notes.order_by(*NOTE_REVIEW_ORDER).values_list("pk", flat=True))
 
             # ------------------------------------------------
             # SAFETY:
@@ -6934,6 +6940,8 @@ def note_detail(
                 queue_key
             ] = queue
 
+            if daily_notes:
+                request.session[f"{queue_key}_day"] = today.isoformat()
             request.session.modified = True
 
         # ----------------------------------------------------
@@ -7257,16 +7265,12 @@ def note_detail(
             "next_note"
         ):
 
-            note.last_studied_date = (
-                today
+            Note.objects.filter(pk=note.pk).exclude(last_studied_date=today).update(
+                last_studied_date=today,
+                study_count=F("study_count") + 1,
+                updated=timezone.now(),
             )
-
-            note.save(
-                update_fields=[
-                    "last_studied_date",
-                    "updated",
-                ]
-            )
+            note.last_studied_date = today
 
             # =================================================
             # GLOBAL REVIEW

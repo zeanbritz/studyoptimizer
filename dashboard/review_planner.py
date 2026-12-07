@@ -21,6 +21,7 @@ from .models import DailyReviewPlan, StudyAvailability, StudyProfile, SubjectRev
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MINUTES_PER_SUMMARY_PAGE = 3
 MINUTES_PER_NOTE = 2
+NOTE_REVIEW_ORDER = ('study_count', 'created', 'pk')
 TARGET_MASTERY = 6
 CATCH_UP_DAYS = 3
 DAY = timedelta(days=1)
@@ -163,7 +164,6 @@ def _allocate_maintenance(maintenance, available, review_ids):
 def _build_plan(day, week, subjects, exams, revision, books, notes, units, progress, previous):
     windows = {s.pk: subject_study_window(day, exams[s.pk], revision.get(s.pk, 0)) for s in subjects}
     targets = defaultdict(ReviewTarget)
-    unread_note_ids = []
     maintenance = defaultdict(list)
     forecasts = {
         s.pk: {"subject_id": s.pk, "subject": s.name, "exam_date": exams[s.pk].isoformat(),
@@ -215,7 +215,6 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
     for note in notes:
         if note.last_studied_date:
             continue
-        unread_note_ids.append(note.pk)
         target, _ = windows[note.subject_id]
         if target:
             forecasts[note.subject_id]["unread_notes"] += 1
@@ -257,7 +256,7 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
             item_id for (subject_id, _), lane in targets.items()
             for item_id in lane.assign(_days_through(day, windows[subject_id][0]))
         ]
-        note_ids = unread_note_ids
+        note_ids = [note.pk for note in notes]
 
     required_minutes = (sum(costs[pk] for pk in review_ids) + len(note_ids) * MINUTES_PER_NOTE
                         + sum(page_targets.values()) * MINUTES_PER_SUMMARY_PAGE)
@@ -313,7 +312,7 @@ def get_daily_review_plan(user, day=None):
     notes = list(Note.objects.filter(subject_id__in=subject_ids).only("subject_id", "last_studied_date").order_by("pk"))
     units = list(_reviewable_units(user).only("subject_id", "knowledge_type", "estimated_minutes").order_by("pk"))
     deadline_inputs = (
-        10, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
+        11, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
         [(b.pk, b.subject_id, b.page_count) for b in books],
         [(n.pk, n.subject_id) for n in notes],
         [(u.pk, u.subject_id, u.knowledge_type) for u in units],
@@ -372,7 +371,7 @@ def remaining_review_ids(user, plan):
 def remaining_study_notes(user, plan):
     return Note.objects.filter(
         subject__in=accessible_subjects(user), pk__in=plan.study_targets.get("notes", []),
-    ).exclude(last_studied_date=plan.day)
+    ).exclude(last_studied_date=plan.day).order_by(*NOTE_REVIEW_ORDER)
 
 
 def exam_deadline_status(user, plan):
