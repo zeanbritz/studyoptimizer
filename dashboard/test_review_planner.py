@@ -141,7 +141,7 @@ class ReviewPlannerTests(TestCase):
         larger = get_daily_review_plan(self.user, today)
         self.assertEqual(len(larger.knowledge_unit_ids), 20)
 
-    def test_revision_days_release_textbook_time_for_reviews(self):
+    def test_overdue_textbook_pages_get_a_catch_up_target(self):
         self.add_definitions(self.subject, 100)
         monday = timezone.localdate()
         monday += timedelta(days=(0 - monday.weekday()) % 7)
@@ -150,9 +150,10 @@ class ReviewPlannerTests(TestCase):
         SubjectRevisionPlan.objects.create(subject=self.subject, revision_days=2)
         SubjectTextbook.objects.create(subject=self.subject, name="Textbook", page_count=100)
         learning = get_daily_review_plan(self.user, monday)
-        revision = get_daily_review_plan(self.user, monday + timedelta(days=8))
+        revision = get_daily_review_plan(self.user, monday + timedelta(days=13))
         self.assertGreater(learning.summary_minutes, 0)
-        self.assertEqual(revision.summary_minutes, 0)
+        self.assertGreater(revision.summary_minutes, 0)
+        self.assertTrue(revision.study_targets['deadlines'][0]['past_textbook_cutoff'])
         self.assertGreater(len(revision.knowledge_unit_ids), len(learning.knowledge_unit_ids))
 
     def test_round_robin_leaves_room_for_small_subject(self):
@@ -394,7 +395,7 @@ class ReviewPlannerTests(TestCase):
     def test_month_to_exam_shows_large_list_library_alongside_textbook_and_notes(self):
         today = timezone.localdate()
         self.set_daily_time("02:00")
-        exam = today + timedelta(days=31)
+        exam = today + timedelta(days=30)
         self.subject.exam_date = exam
         self.subject.save(update_fields=["exam_date"])
         AssessmentEvent.objects.create(subject=self.subject, kind="exam", date=today + timedelta(days=12))
@@ -411,13 +412,12 @@ class ReviewPlannerTests(TestCase):
         self.assertEqual(dashboard.status_code, 200)
         plan = dashboard.context["review_plan"]
         assigned = dashboard.context["due_list_total"]
-        self.assertGreater(assigned, 0)
-        self.assertLess(assigned, 304)
+        self.assertEqual(assigned, 68)
         self.assertEqual(len(plan.knowledge_unit_ids), assigned)
         self.assertEqual(plan.study_targets["notes"], [note.pk])
         pages = plan.study_targets["books"][str(book.pk)]
         self.assertGreater(pages, 0)
-        self.assertLessEqual(assigned * 4 + pages * 3 + 2, plan.available_minutes)
+        self.assertGreater(assigned * 4 + pages * 3 + 2, plan.available_minutes)
         self.assertEqual(dashboard.context["exam_deadlines"][0]["exam_date"], exam)
         self.assertEqual(dashboard.context["exam_deadlines"][0]["pending"], 304)
         self.assertGreater(dashboard.context["exam_deadlines"][0]["shortfall_minutes"], 0)
@@ -443,7 +443,7 @@ class ReviewPlannerTests(TestCase):
         self.assertEqual(updated.context["review_plan"].knowledge_unit_ids, plan.knowledge_unit_ids)
 
     def test_new_day_uses_actual_mastery_and_a_feasible_workload_finishes_before_buffer(self):
-        self.set_daily_time("06:00")
+        self.set_daily_time("02:00")
         first_day = timezone.localdate()
         self.subject.exam_date = first_day + timedelta(days=31)
         self.subject.save(update_fields=["exam_date"])
@@ -519,3 +519,43 @@ class ReviewPlannerTests(TestCase):
         )
         plan = get_daily_review_plan(self.user, today)
         self.assertEqual(remaining_review_ids(self.user, plan), [unit.pk])
+
+
+    def test_exam_targets_stay_the_same_at_zero_two_and_six_saved_hours(self):
+        today = timezone.localdate()
+        self.subject.exam_date = today + timedelta(days=30)
+        self.subject.save(update_fields=["exam_date"])
+        self.add_lists(12)
+        self.add_definitions(self.subject, 12)
+        self.add_formulas(self.subject, 12)
+        self.add_future_review_items(StepList, KnowledgeUnit.KnowledgeType.STEPS, 12)
+        self.add_future_review_items(Comparison, KnowledgeUnit.KnowledgeType.COMPARISON, 12)
+        StudentKnowledge.objects.filter(knowledge_unit__subject=self.subject).delete()
+        book = SubjectTextbook.objects.create(subject=self.subject, name="Textbook", page_count=140)
+        note = Note.objects.create(subject=self.subject, title="New note", content="A note to read.")
+
+        self.set_daily_time("00:00")
+        original = get_daily_review_plan(self.user, today)
+        self.assertEqual(original.available_minutes, 0)
+        assigned_types = KnowledgeUnit.objects.filter(pk__in=original.knowledge_unit_ids)
+        self.assertEqual(assigned_types.count(), 15)
+        self.assertEqual(assigned_types.values("knowledge_type").distinct().count(), 5)
+        self.assertEqual(original.study_targets["notes"], [note.pk])
+        self.assertEqual(original.study_targets["books"], {str(book.pk): 6})
+        self.assertGreater(original.study_targets["deadlines"][0]["shortfall_minutes"], 0)
+
+        # Editing availability after answering correctly keeps the day's
+        # original assignments and never refills the completed slot.
+        completed_id = original.knowledge_unit_ids[0]
+        StudentKnowledge.objects.create(
+            student=self.user, knowledge_unit_id=completed_id, mastery_level=1,
+            last_correct_review=timezone.now(),
+        )
+        for hours in ("02:00", "06:00"):
+            self.set_daily_time(hours)
+            updated = get_daily_review_plan(self.user, today)
+            self.assertEqual(updated.knowledge_unit_ids, original.knowledge_unit_ids)
+            self.assertNotIn(completed_id, remaining_review_ids(self.user, updated))
+            self.assertEqual(updated.study_targets["notes"], original.study_targets["notes"])
+            self.assertEqual(updated.study_targets["books"], original.study_targets["books"])
+            self.assertEqual(updated.study_targets["deadlines"][0]["shortfall_minutes"], 0)

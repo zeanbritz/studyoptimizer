@@ -39,7 +39,7 @@ from dashboard.models import (
 )
 from dashboard.review_planner import (
     final_exam_dates, get_daily_review_plan, remaining_review_ids, remaining_study_notes,
-    study_day_count, study_minutes_between, subject_study_window, weekly_minutes,
+    study_minutes_between, subject_study_window, weekly_minutes,
 )
 from dashboard.pdf_lab_session import get_candidate, get_scan, mark_saved
 from dashboard.formula_detection import pasted_equation_to_structure
@@ -4162,9 +4162,10 @@ def calculate_book_summary_targets(request, subject, textbooks):
     exam = final_exam_dates([subject], today)[subject.pk]
     revision_days = SubjectRevisionPlan.objects.filter(subject=subject).values_list("revision_days", flat=True).first() or 0
     week = weekly_minutes(request.user)
-    _, cutoff = subject_study_window(today, exam, revision_days, week)
-    learning_minutes = study_minutes_between(today, cutoff, week) if cutoff else 0
-    learning_days = study_day_count(today, cutoff, week) if cutoff else 0
+    target, cutoff = subject_study_window(today, exam, revision_days)
+    page_deadline = cutoff if cutoff and cutoff >= today else target
+    learning_minutes = study_minutes_between(today, page_deadline, week) if page_deadline else 0
+    learning_days = (page_deadline - today).days + 1 if page_deadline else 0
 
     book_items = []
     for book in textbooks:
@@ -4179,7 +4180,7 @@ def calculate_book_summary_targets(request, subject, textbooks):
         })
     return {
         "book_items": book_items,
-        "today_is_learning_day": bool(cutoff and today <= cutoff and plan.available_minutes),
+        "today_is_learning_day": bool(page_deadline and today <= page_deadline),
         "today_study_time": summary_format_minutes(plan.available_minutes),
         "total_learning_time": summary_format_minutes(learning_minutes),
         "learning_days_left": learning_days,

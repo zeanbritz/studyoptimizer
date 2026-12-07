@@ -3,7 +3,7 @@
         <section class="plan-deadlines" aria-label="Study time and exam targets">
             {% if not review_plan.available_minutes %}
                 <div class="plan-deadline">
-                    <p>No study time is scheduled for today. <a href="{% url 'goals' %}">Edit availability</a></p>
+                    <p>You have no study hours saved for today. <a href="{% url 'goals' %}">Edit availability</a></p>
                 </div>
             {% endif %}
             {% for item in exam_deadlines %}

@@ -4,7 +4,6 @@ from bisect import bisect_right
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from functools import cache
 from hashlib import sha256
 from math import ceil
 import json
@@ -93,29 +92,21 @@ def study_day_count(start, end, week):
     return study_minutes_between(start, end, [int(minutes > 0) for minutes in week])
 
 
-def subject_study_window(day, exam, revision_days, week):
-    """Return the target and textbook cutoff, based on the same exam deadline."""
+def subject_study_window(day, exam, revision_days):
+    """Return calendar deadlines for mastery and for completing textbook pages."""
     if exam is None:
         return None, None
     last = max(day, exam - DAY)
-    # Keep three calendar days clear when the student still has a study day
-    # before the buffer. Unfinished work can use the buffer as the exam nears.
     target = exam - DAY * (CATCH_UP_DAYS + 1)
-    if target < day or not study_minutes_between(day, target, week):
+    if target < day:
         target = last
-    if not revision_days:
-        return target, target
-    if revision_days >= study_day_count(day, last, week):
-        return target, day - DAY
-    # Find the last day before the requested number of revision sessions.
-    low, high = day.toordinal(), last.toordinal()
-    while low < high:
-        mid = (low + high + 1) // 2
-        if study_day_count(date.fromordinal(mid) + DAY, last, week) >= revision_days:
-            low = mid
-        else:
-            high = mid - 1
-    return target, min(target, date.fromordinal(low))
+    # A very long revision period means the intended textbook cutoff has passed.
+    cutoff = last - DAY * min(revision_days, (last - day).days + 1)
+    return target, min(target, cutoff)
+
+
+def _days_through(day, deadline):
+    return (deadline - day).days + 1
 
 
 def _on(value):
@@ -140,73 +131,40 @@ def _attempt_minutes(unit, progress):
     return max(1, unit.estimated_minutes) * (1 + retries)
 
 
-def _latest_start(day, target, stages, week):
-    """The last study day from which one correct answer a day can suffice."""
-    if study_day_count(day, target, week) < stages:
-        return day
-    low, high = day.toordinal(), target.toordinal()
-    while low < high:
-        mid = (low + high + 1) // 2
-        if study_day_count(date.fromordinal(mid), target, week) >= stages:
-            low = mid
-        else:
-            high = mid - 1
-    return date.fromordinal(low)
-
-
 @dataclass
-class Lane:
-    kind: str
-    day_target: float = 0
-    deadline: date = date.max
-    choices: deque = field(default_factory=deque)
-    minutes: int = 0
-    first_pass_target: float = 0
+class ReviewTarget:
+    stages: int = 0
+    urgent: int = 0
+    choices: list = field(default_factory=list)
 
-    def take(self, available):
-        """Take one task that fits, rotating textbooks a page at a time."""
-        for _ in range(len(self.choices)):
-            item_id, cost, remaining = self.choices.popleft()
-            if cost <= available:
-                if remaining > 1:
-                    self.choices.append((item_id, cost, remaining - 1))
-                self.minutes += cost
-                return item_id, cost
-        return None
+    def assign(self, days_left):
+        quota = max(self.urgent, (self.stages + days_left - 1) // days_left)
+        return [item_id for _, item_id in sorted(self.choices)[:quota]]
 
 
-def _allocate(lanes, available, review_ids, note_ids, page_targets, *, paced):
-    while available > 0:
-        candidates = [
-            lane for lane in lanes
-            if lane.choices and (not paced or lane.minutes < lane.day_target)
-        ]
-        if not candidates:
-            break
-        lane = min(candidates, key=lambda lane: (
-            lane.minutes > 0,
-            lane.minutes / lane.day_target if paced else lane.minutes,
-            lane.deadline,
-            -lane.day_target,
-        ))
-        selected = lane.take(available)
-        if selected is None:
-            continue
-        item_id, cost = selected
-        if lane.kind == "book":
-            page_targets[str(item_id)] += 1
-        elif lane.kind == "note":
-            note_ids.append(item_id)
-        else:
-            review_ids.append(item_id)
-        available -= cost
-    return available
+def _allocate_maintenance(maintenance, available, review_ids, note_ids):
+    """Only practice with no exam deadline uses spare study time."""
+    queues = {
+        key: deque((item_id, cost) for _, item_id, cost in sorted(items))
+        for key, items in maintenance.items()
+    }
+    minutes = dict.fromkeys(queues, 0)
+    while available > 0 and queues:
+        key = min(queues, key=minutes.__getitem__)
+        item_id, cost = queues[key].popleft()
+        if not queues[key]:
+            del queues[key]
+        if cost <= available:
+            assigned = note_ids if key[1] == "note" else review_ids
+            assigned.append(item_id)
+            minutes[key] += cost
+            available -= cost
 
 
-def _build_plan(day, week, subjects, exams, revision, books, notes, units, progress):
-    available = week[day.weekday()]
-    windows = {s.pk: subject_study_window(day, exams[s.pk], revision.get(s.pk, 0), week) for s in subjects}
-    lanes = {}
+def _build_plan(day, week, subjects, exams, revision, books, notes, units, progress, previous):
+    windows = {s.pk: subject_study_window(day, exams[s.pk], revision.get(s.pk, 0)) for s in subjects}
+    targets = defaultdict(ReviewTarget)
+    note_groups = defaultdict(list)
     maintenance = defaultdict(list)
     forecasts = {
         s.pk: {"subject_id": s.pk, "subject": s.name, "exam_date": exams[s.pk].isoformat(),
@@ -215,19 +173,7 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
         for s in subjects if exams[s.pk]
     }
     obligations = defaultdict(list)
-
-    @cache
-    def start_by(target, stages):
-        return _latest_start(day, target, stages, week)
-
-
-    def lane_for(subject_id, kind, cutoff):
-        return lanes.setdefault((subject_id, kind), Lane(kind, deadline=cutoff or date.max))
-
-    def add_work(subject_id, lane, minutes, hard_deadline):
-        capacity = max(1, study_minutes_between(day, lane.deadline, week))
-        lane.day_target += minutes * available / capacity
-        obligations[subject_id].append((lane.deadline, hard_deadline, minutes))
+    costs = {}
 
     for unit in units:
         state = progress.get(unit.pk)
@@ -236,87 +182,95 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
         completed = completed_daily_review(state, day)
         subject_id = unit.subject_id
         target, _ = windows[subject_id]
-        exam = exams[subject_id]
-        task_cost = _attempt_minutes(unit, state)
-        due = _due(state, day)
+        cost = costs[unit.pk] = _attempt_minutes(unit, state)
         key = (subject_id, unit.knowledge_type)
-        lane = lane_for(subject_id, unit.knowledge_type, target)
-        if target is None or level == TARGET_MASTERY:
-            if target:
-                forecasts[subject_id]["mastered"] += 1
-            if not completed and (target is None or due):
-                maintenance[key].append(((not due, level, last_correct or date.min, unit.pk), unit.pk, task_cost))
+        due = _due(state, day)
+        if target is None:
+            if not completed:
+                maintenance[key].append(((not due, level, last_correct or date.min, unit.pk), unit.pk, cost))
+            continue
+        if level == TARGET_MASTERY:
+            forecasts[subject_id]["mastered"] += 1
             continue
 
         stages = TARGET_MASTERY - level
-        latest_start = start_by(target, stages)
-        hard_deadline = max(day, exam - DAY)
-        # Each successful level needs a study day of its own. Give its work
-        # an earlier milestone instead of putting all six levels on exam eve.
-        for levels_left in range(1, stages + 1):
-            milestone = start_by(target, levels_left)
-            obligations[subject_id].append((milestone, start_by(hard_deadline, levels_left), task_cost))
-        capacity = max(1, study_minutes_between(day, target, week))
-        lane.day_target += stages * task_cost * available / capacity
-        start_capacity = max(1, study_minutes_between(day, latest_start, week))
-        lane.first_pass_target += task_cost * available / start_capacity
+        hard_deadline = max(day, exams[subject_id] - DAY)
+        # Each successful level needs a separate day in the deadline plan.
+        for later_levels in range(stages):
+            spacing = DAY * later_levels
+            obligations[subject_id].append((max(day, target - spacing), max(day, hard_deadline - spacing), cost))
         forecasts[subject_id]["pending"] += 1
-        days_left = study_day_count(day + DAY if completed else day, hard_deadline, week)
-        if stages > days_left or task_cost > max(week):
+        study_days = study_day_count(day + DAY if completed else day, hard_deadline, week)
+        if stages > study_days or cost > max(week):
             forecasts[subject_id]["not_mastered_by_exam"] += 1
 
-        gap = min(REVIEW_INTERVAL_DAYS[level], max(1, study_day_count(day, target, week) // (2 * stages)))
-        ready = not last_correct or (day - last_correct).days >= gap or day >= latest_start
-        if not completed and (due or ready):
-            # Old next-review timestamps can be brought forward for an exam.
-            rank = (latest_start, last_correct or date.min, level, unit.pk)
-            lane.choices.append((rank, unit.pk, task_cost))
+        lane = targets[key]
+        lane.stages += stages
+        if not completed:
+            lane.urgent += int(stages >= _days_through(day, target))
+            # Hold one slot per item per day. Spaced dates order equally urgent
+            # work, but a later spaced date cannot block progress before an exam.
+            rank = (-stages, not due, last_correct or date.min, unit.pk)
+            lane.choices.append((rank, unit.pk))
 
     for note in notes:
         target, _ = windows[note.subject_id]
         read_on = note.last_studied_date
         if target and not read_on:
-            lane = lane_for(note.subject_id, "note", target)
-            lane.choices.append(((note.pk,), note.pk, MINUTES_PER_NOTE))
+            note_groups[note.subject_id].append(note.pk)
             forecasts[note.subject_id]["unread_notes"] += 1
-            add_work(note.subject_id, lane, MINUTES_PER_NOTE, max(day, exams[note.subject_id] - DAY))
+            obligations[note.subject_id].append(
+                (target, max(day, exams[note.subject_id] - DAY), MINUTES_PER_NOTE),
+            )
         elif target is None and read_on != day:
             maintenance[note.subject_id, "note"].append(((read_on or date.min, note.pk), note.pk, MINUTES_PER_NOTE))
 
+    page_targets = {}
     for book in books:
-        exam = exams[book.subject_id]
-        if not exam or book.pages_summarized >= book.page_count:
-            continue
         target, cutoff = windows[book.subject_id]
         remaining = book.page_count - book.pages_summarized
-        estimates = forecasts[book.subject_id]
-        estimates["pages"] += remaining
-        estimates["past_textbook_cutoff"] |= cutoff < day
-        lane = lane_for(book.subject_id, "book", cutoff)
-        add_work(book.subject_id, lane, remaining * MINUTES_PER_SUMMARY_PAGE, cutoff)
-        if cutoff >= day and book.last_summary_date != day:
-            lane.choices.append((book.pk, MINUTES_PER_SUMMARY_PAGE, remaining))
+        if target is None or remaining <= 0:
+            continue
+        forecast = forecasts[book.subject_id]
+        forecast["pages"] += remaining
+        forecast["past_textbook_cutoff"] |= cutoff < day
+        # Unfinished pages can still be covered if their revision cutoff passed.
+        page_deadline = cutoff if cutoff >= day else target
+        obligations[book.subject_id].append(
+            (page_deadline, max(day, exams[book.subject_id] - DAY), remaining * MINUTES_PER_SUMMARY_PAGE),
+        )
+        if book.last_summary_date != day:
+            days = _days_through(day, page_deadline)
+            page_targets[str(book.pk)] = (remaining + days - 1) // days
 
-    for lane in lanes.values():
-        lane.day_target = max(lane.day_target, lane.first_pass_target)
-        if lane.kind != "book":
-            lane.choices = deque((item_id, cost, 1) for _, item_id, cost in sorted(lane.choices))
-    backlog = sum(len(lane.choices) for lane in lanes.values() if lane.kind in REVIEW_RELATIONS)
+    backlog = sum(len(lane.choices) for lane in targets.values())
     backlog += sum(sum(not rank[0] for rank, _, _ in group)
                    for (_, kind), group in maintenance.items() if kind in REVIEW_RELATIONS)
 
-    review_ids, note_ids, page_targets = [], [], defaultdict(int)
-    budget = _allocate(list(lanes.values()), available, review_ids, note_ids, page_targets, paced=True)
-    # Use spare time for ready, unmastered exam reviews before maintenance.
-    exam_reviews = [lane for lane in lanes.values() if lane.kind in REVIEW_RELATIONS]
-    budget = _allocate(exam_reviews, budget, review_ids, note_ids, page_targets, paced=False)
-    optional = [
-        Lane(kind, choices=deque((item_id, cost, 1) for _, item_id, cost in sorted(items)))
-        for (_, kind), items in maintenance.items()
-    ]
-    _allocate(optional, budget, review_ids, note_ids, page_targets, paced=False)
+    if previous:
+        # A timetable edit can update the forecast without refilling today's
+        # required targets after the student completes some of them.
+        dated_unit_ids = {unit.pk for unit in units if exams[unit.subject_id]}
+        dated_note_ids = {note.pk for note in notes if exams[note.subject_id]}
+        review_ids = [pk for pk in previous.knowledge_unit_ids if pk in dated_unit_ids]
+        note_ids = [pk for pk in previous.study_targets["notes"] if pk in dated_note_ids]
+        page_targets = previous.study_targets["books"]
+    else:
+        review_ids = [
+            item_id for (subject_id, _), lane in targets.items()
+            for item_id in lane.assign(_days_through(day, windows[subject_id][0]))
+        ]
+        note_ids = []
+        for subject_id, ids in note_groups.items():
+            days = _days_through(day, windows[subject_id][0])
+            note_ids.extend(ids[:(len(ids) + days - 1) // days])
+
+    required_minutes = (sum(costs[pk] for pk in review_ids) + len(note_ids) * MINUTES_PER_NOTE
+                        + sum(page_targets.values()) * MINUTES_PER_SUMMARY_PAGE)
+    spare = week[day.weekday()] - required_minutes
+    _allocate_maintenance(maintenance, spare, review_ids, note_ids)
     outlook = _capacity_forecast(day, week, forecasts, obligations)
-    return review_ids, note_ids, dict(page_targets), outlook, backlog
+    return review_ids, note_ids, page_targets, outlook, backlog, sum(costs[pk] for pk in review_ids)
 
 
 def _shortfall_by_date(day, week, commitments):
@@ -364,24 +318,27 @@ def get_daily_review_plan(user, day=None):
     books = list(SubjectTextbook.objects.filter(subject_id__in=subject_ids).order_by("pk"))
     notes = list(Note.objects.filter(subject_id__in=subject_ids).only("subject_id", "last_studied_date").order_by("pk"))
     units = list(_reviewable_units(user).only("subject_id", "knowledge_type", "estimated_minutes").order_by("pk"))
-    signature_data = (
-        8, week, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
+    deadline_inputs = (
+        9, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
         [(b.pk, b.subject_id, b.page_count) for b in books],
         [(n.pk, n.subject_id) for n in notes],
-        [(u.pk, u.subject_id, u.knowledge_type, u.estimated_minutes) for u in units],
+        [(u.pk, u.subject_id, u.knowledge_type) for u in units],
     )
-    signature = sha256(json.dumps(signature_data, default=str).encode()).hexdigest()
-    existing = DailyReviewPlan.objects.filter(user=user, day=day, settings_signature=signature).first()
-    if existing:
+    deadline_key = sha256(json.dumps(deadline_inputs, default=str).encode()).hexdigest()
+    signature_data = (deadline_key, week, [u.estimated_minutes for u in units])
+    signature = sha256(json.dumps(signature_data).encode()).hexdigest()
+    existing = DailyReviewPlan.objects.filter(user=user, day=day).first()
+    if existing and existing.settings_signature == signature:
         return existing
+    previous = existing if existing and existing.study_targets.get("deadline_key") == deadline_key else None
 
     progress = {
         record.knowledge_unit_id: record
         for record in StudentKnowledge.objects.filter(student=user, knowledge_unit_id__in=[u.pk for u in units])
     }
-    ids, note_ids, page_targets, forecasts, backlog = _build_plan(
+    ids, note_ids, page_targets, forecasts, backlog, review_minutes = _build_plan(
         day, week, subjects, exams, {key: value or 0 for key, value in revision.items()},
-        books, notes, units, progress,
+        books, notes, units, progress, previous,
     )
     available = week[day.weekday()]
     book_minutes = sum(page_targets.values()) * MINUTES_PER_SUMMARY_PAGE
@@ -389,9 +346,11 @@ def get_daily_review_plan(user, day=None):
         "knowledge_unit_ids": ids, "settings_signature": signature,
         "available_minutes": available, "summary_minutes": book_minutes,
         "summary_shortfall_minutes": 0,
-        "review_minutes": available - book_minutes - len(note_ids) * MINUTES_PER_NOTE,
+        "review_minutes": review_minutes,
         "overdue_count": backlog,
-        "study_targets": {"notes": note_ids, "books": page_targets, "deadlines": forecasts},
+        "study_targets": {
+            "notes": note_ids, "books": page_targets, "deadlines": forecasts, "deadline_key": deadline_key,
+        },
     }
     with transaction.atomic():
         plan, created = DailyReviewPlan.objects.select_for_update().get_or_create(
