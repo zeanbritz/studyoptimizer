@@ -939,13 +939,12 @@
             font-size: 0.82em;
         }
 
-        .formula-variable-highlight {
-            padding: 1px 8px;
-            border: 2px solid #58b82a;
-            border-radius: 9px;
+        .symbol-dialog-formula .formula-variable-highlight {
+            outline: 2px solid #58b82a;
+            outline-offset: 3px;
+            border-radius: 2px;
             background: #eaf8e4;
             color: #347819;
-            box-shadow: 0 0 0 3px rgba(88, 184, 42, 0.14);
         }
 
         .symbol-dialog-explanation {
@@ -1414,7 +1413,7 @@
                 aria-label="Formula with the selected symbol highlighted"
             ></div>
 
-            <div class="symbol-dialog-explanation">
+            <div class="symbol-dialog-explanation" aria-live="polite">
                 <div id="symbol-dialog-symbol" class="symbol-dialog-symbol"></div>
                 <p id="symbol-dialog-meaning" class="symbol-dialog-meaning"></p>
             </div>
@@ -1431,6 +1430,9 @@
         const dialogMeaning = document.getElementById("symbol-dialog-meaning");
         const closeButton = dialog && dialog.querySelector(".symbol-dialog-close");
         let activeTrigger = null;
+        let activePart = null;
+        const symbolCards = document.querySelectorAll(".variable-card[data-symbol]");
+        const meanings = new Map(Array.from(symbolCards, card => [card.dataset.symbol, card.dataset.meaning]));
 
         if (!dialog || !dialogFormula || !dialogSymbol || !dialogMeaning) {
             return;
@@ -1451,28 +1453,59 @@
             activeTrigger = null;
         }
 
-        function openSymbolDialog(trigger) {
-            const symbol = trigger.dataset.symbol || "";
-
-            activeTrigger = trigger;
+        function selectSymbol(symbol, meaning, part) {
+            if (activePart) {
+                activePart.classList.remove("formula-variable-highlight");
+                activePart.setAttribute("aria-pressed", "false");
+            }
+            activePart = part;
+            if (activePart) {
+                activePart.classList.add("formula-variable-highlight");
+                activePart.setAttribute("aria-pressed", "true");
+            }
             dialogSymbol.textContent = symbol;
-            dialogMeaning.textContent = trigger.dataset.meaning || "";
+            dialogMeaning.textContent = meaning;
+        }
+
+        function enableDefinedParts(openingSymbol) {
+            let openingPart = null;
+            for (const part of dialogFormula.querySelectorAll("[data-formula-variable]")) {
+                const symbol = part.dataset.formulaVariable;
+                const meaning = (part.dataset.formulaMeaning || "").trim() || meanings.get(symbol);
+                if (!meaning || !meaning.trim()) {
+                    continue;
+                }
+                if (!openingPart && symbol === openingSymbol) {
+                    openingPart = part;
+                }
+                part.tabIndex = 0;
+                part.setAttribute("role", "button");
+                part.setAttribute("aria-label", "Learn what " + symbol + " means");
+                part.setAttribute("aria-pressed", "false");
+                part.addEventListener("click", () => selectSymbol(symbol, meaning, part));
+                part.addEventListener("keydown", event => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        part.click();
+                    }
+                });
+            }
+            return openingPart;
+        }
+
+        function openSymbolDialog(trigger) {
+            const symbol = trigger.dataset.symbol;
+            activeTrigger = trigger;
+            activePart = null;
             dialogFormula.replaceChildren();
 
             if (formulaPreview) {
-                formulaPreview.childNodes.forEach(function (node) {
+                for (const node of formulaPreview.childNodes) {
                     dialogFormula.appendChild(node.cloneNode(true));
-                });
+                }
             }
 
-            dialogFormula
-                .querySelectorAll("[data-formula-variable]")
-                .forEach(function (item) {
-                    if (item.dataset.formulaVariable === symbol) {
-                        item.classList.add("formula-variable-highlight");
-                    }
-                });
-
+            selectSymbol(symbol, trigger.dataset.meaning, enableDefinedParts(symbol));
             dialog.hidden = false;
             document.body.classList.add("symbol-dialog-open");
             window.requestAnimationFrame(function () {
@@ -1480,11 +1513,9 @@
             });
         }
 
-        document.querySelectorAll(".variable-card[data-symbol]").forEach(function (button) {
-            button.addEventListener("click", function () {
-                openSymbolDialog(button);
-            });
-        });
+        for (const button of symbolCards) {
+            button.addEventListener("click", () => openSymbolDialog(button));
+        }
 
         dialog.querySelectorAll("[data-symbol-dialog-close]").forEach(function (button) {
             button.addEventListener("click", closeSymbolDialog);

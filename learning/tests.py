@@ -230,7 +230,8 @@ class FormulaDetailTests(TestCase):
         self.assertContains(response, 'data-formula-variable="d"')
         self.assertContains(response, 'data-symbol="d"')
         self.assertContains(response, 'id="symbol-dialog"')
-        self.assertContains(response, 'class="formula-variable-highlight"')
+        self.assertContains(response, 'class="symbol-dialog-explanation" aria-live="polite"')
+        self.assertContains(response, '.symbol-dialog-formula .formula-variable-highlight')
 
 
 class DefinitionTextbookTests(TestCase):

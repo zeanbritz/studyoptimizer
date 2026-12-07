@@ -23,7 +23,8 @@
     </span>
 {% elif mode == "detail" %}
     <span class="{% if in_fraction %}fraction-item{% if element.type == 'variable' %} formula-variable-item{% endif %}{% else %}formula-item{% endif %}"
-          {% if element.type == 'variable' %}data-formula-variable="{{ element.value }}"{% endif %}>{{ element.value }}</span>
+          {% if element.type == 'variable' or element.type == 'symbol' or element.meaning %}data-formula-variable="{{ element.value }}"{% endif %}
+          {% if element.meaning %}data-formula-meaning="{{ element.meaning }}"{% endif %}>{{ element.value }}</span>
 {% elif mode == "list" %}
     <span class="formula-element{% if not in_fraction %}{% if element.type == 'variable' %} formula-variable{% elif element.type == 'operator' %} formula-operator{% elif element.type == 'number' %} formula-number{% else %} formula-symbol{% endif %}{% endif %}">{{ element.value }}</span>
 {% elif mode == "read" %}
