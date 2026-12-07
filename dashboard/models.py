@@ -277,6 +277,7 @@ class DailyReviewPlan(models.Model):
     )
     day = models.DateField()
     knowledge_unit_ids = models.JSONField(default=list)
+    study_targets = models.JSONField(default=dict, blank=True)
     settings_signature = models.CharField(max_length=64)
     available_minutes = models.PositiveIntegerField(default=0)
     summary_minutes = models.PositiveIntegerField(default=0)

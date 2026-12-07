@@ -1,0 +1,35 @@
+{% if onboarding_complete and review_plan %}
+    {% if exam_deadlines or not review_plan.available_minutes %}
+        <section class="plan-deadlines" aria-label="Study time and exam targets">
+            {% if not review_plan.available_minutes %}
+                <div class="plan-deadline">
+                    <p>No study time is scheduled for today. <a href="{% url 'goals' %}">Edit availability</a></p>
+                </div>
+            {% endif %}
+            {% for item in exam_deadlines %}
+                <article class="plan-deadline{% if item.shortfall_minutes or item.not_mastered_by_exam or item.buffer_pressure or item.past_textbook_cutoff %} plan-deadline--attention{% endif %}">
+                    <header>
+                        <strong>{{ item.subject }}</strong>
+                        <p>Exam {{ item.exam_date|date:"j M" }}{% if item.target_date < item.exam_date %} · Aim to finish {{ item.target_date|date:"j M" }}{% endif %}</p>
+                    </header>
+                    <p>
+                        {{ item.mastered }} mastered · {{ item.pending }} to master
+                        {% if item.pages %} · {{ item.pages }} textbook page{{ item.pages|pluralize }}{% endif %}
+                        {% if item.unread_notes %} · {{ item.unread_notes }} unread note{{ item.unread_notes|pluralize }}{% endif %}
+                    </p>
+                    {% if item.shortfall_minutes %}
+                        <p>Estimated study time short by about {{ item.shortfall_hours }} hour{{ item.shortfall_hours|pluralize }} before this deadline.</p>
+                    {% elif item.buffer_pressure %}
+                        <p>You may need to use catch-up time.</p>
+                    {% endif %}
+                    {% if item.not_mastered_by_exam %}
+                        <p>{{ item.not_mastered_by_exam }} item{{ item.not_mastered_by_exam|pluralize }} need more study time or review days to reach full mastery.</p>
+                    {% endif %}
+                    {% if item.past_textbook_cutoff %}
+                        <p>Textbook pages are still unfinished in the revision period.</p>
+                    {% endif %}
+                </article>
+            {% endfor %}
+        </section>
+    {% endif %}
+{% endif %}

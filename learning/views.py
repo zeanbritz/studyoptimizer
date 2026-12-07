@@ -37,7 +37,10 @@ from dashboard.models import (
     SubjectTextbook,
     SubjectRevisionPlan,
 )
-from dashboard.review_planner import get_daily_review_plan, remaining_review_ids
+from dashboard.review_planner import (
+    final_exam_dates, get_daily_review_plan, remaining_review_ids, remaining_study_notes,
+    study_day_count, study_minutes_between, subject_study_window, weekly_minutes,
+)
 from dashboard.pdf_lab_session import get_candidate, get_scan, mark_saved
 from dashboard.formula_detection import pasted_equation_to_structure
 from accounts.entitlements import accessible_subjects, can_use_pdf_summarizer, free_learning_item_limit
@@ -4147,641 +4150,40 @@ def delete_definition(
 # BOOK SUMMARY HELPERS
 # ============================================================
 
-def summary_duration_to_minutes(
-    value
-):
+def summary_format_minutes(minutes):
+    hours, remainder = divmod(minutes, 60)
+    return " ".join(filter(None, (f"{hours}h" if hours else "", f"{remainder}m" if remainder else ""))) or "0m"
 
-    if not value:
-        return 0
 
-    try:
-
-        hours_text, minutes_text = (
-            str(value).split(
-                ":",
-                1
-            )
-        )
-
-        hours = int(
-            hours_text
-        )
-
-        minutes = int(
-            minutes_text
-        )
-
-        if (
-            hours < 0
-            or
-            hours > 24
-            or
-            minutes < 0
-            or
-            minutes > 59
-        ):
-
-            return 0
-
-        if (
-            hours == 24
-            and
-            minutes != 0
-        ):
-
-            return 0
-
-        return (
-            hours * 60
-            +
-            minutes
-        )
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        return 0
-
-
-def summary_format_minutes(
-    total_minutes
-):
-
-    total_minutes = int(
-        total_minutes
-        or 0
-    )
-
-    hours = (
-        total_minutes
-        // 60
-    )
-
-    minutes = (
-        total_minutes
-        % 60
-    )
-
-    if (
-        hours > 0
-        and
-        minutes > 0
-    ):
-
-        return (
-            f"{hours}h "
-            f"{minutes}m"
-        )
-
-    if hours > 0:
-
-        return (
-            f"{hours}h"
-        )
-
-    return (
-        f"{minutes}m"
-    )
-
-
-def get_summary_weekday_schedule(
-    availability
-):
-
-    schedule = {
-
-        0: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        1: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        2: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        3: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        4: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        5: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-        6: {
-            "enabled": False,
-            "minutes": 0,
-        },
-
-    }
-
-    if not availability:
-
-        return schedule
-
-    fields = {
-
-        0: (
-            "monday_enabled",
-            "monday_time",
-        ),
-
-        1: (
-            "tuesday_enabled",
-            "tuesday_time",
-        ),
-
-        2: (
-            "wednesday_enabled",
-            "wednesday_time",
-        ),
-
-        3: (
-            "thursday_enabled",
-            "thursday_time",
-        ),
-
-        4: (
-            "friday_enabled",
-            "friday_time",
-        ),
-
-        5: (
-            "saturday_enabled",
-            "saturday_time",
-        ),
-
-        6: (
-            "sunday_enabled",
-            "sunday_time",
-        ),
-
-    }
-
-    for (
-        weekday,
-        field_names
-    ) in fields.items():
-
-        enabled_field = (
-            field_names[0]
-        )
-
-        time_field = (
-            field_names[1]
-        )
-
-        enabled = bool(
-            getattr(
-                availability,
-                enabled_field,
-                False
-            )
-        )
-
-        minutes = 0
-
-        if enabled:
-
-            minutes = (
-                summary_duration_to_minutes(
-                    getattr(
-                        availability,
-                        time_field,
-                        ""
-                    )
-                )
-            )
-
-        schedule[
-            weekday
-        ][
-            "enabled"
-        ] = enabled
-
-        schedule[
-            weekday
-        ][
-            "minutes"
-        ] = minutes
-
-    return schedule
-
-
-def parse_summary_exam_date(
-    subject_data
-):
-
-    exam_date_value = (
-        subject_data.get(
-            "exam_date"
-        )
-    )
-
-    if not exam_date_value:
-
-        return None
-
-    try:
-
-        if isinstance(
-            exam_date_value,
-            datetime
-        ):
-
-            return (
-                exam_date_value.date()
-            )
-
-        if isinstance(
-            exam_date_value,
-            date
-        ):
-
-            return exam_date_value
-
-        return date.fromisoformat(
-            str(
-                exam_date_value
-            )[:10]
-        )
-
-    except (
-        TypeError,
-        ValueError
-    ):
-
-        return None
-
-
-def calculate_book_summary_targets(
-    request,
-    subject,
-    subject_data,
-    textbooks,
-):
-
+def calculate_book_summary_targets(request, subject, textbooks):
     today = timezone.localdate()
-
-    parsed_exam_date = (
-        parse_summary_exam_date(
-            subject_data
-        )
-    )
-
-    # ========================================================
-    # AVAILABILITY
-    # ========================================================
-
-    availability = (
-        StudyAvailability.objects
-        .filter(
-            user=request.user
-        )
-        .first()
-    )
-
-    weekday_schedule = (
-        get_summary_weekday_schedule(
-            availability
-        )
-    )
-
-    # ========================================================
-    # BUILD REMAINING STUDY DATES
-    # ========================================================
-
-    remaining_study_dates = []
-
-    if (
-        parsed_exam_date
-        and
-        parsed_exam_date > today
-    ):
-
-        current_date = today
-
-        while (
-            current_date
-            < parsed_exam_date
-        ):
-
-            weekday = (
-                current_date.weekday()
-            )
-
-            if (
-                weekday_schedule[
-                    weekday
-                ][
-                    "enabled"
-                ]
-            ):
-
-                remaining_study_dates.append(
-                    current_date
-                )
-
-            current_date += timedelta(
-                days=1
-            )
-
-    # ========================================================
-    # REVISION DAYS
-    # ========================================================
-
-    revision_days = 0
-
-    revision_plan = (
-        SubjectRevisionPlan.objects
-        .filter(
-            subject=subject
-        )
-        .first()
-    )
-
-    if (
-        revision_plan
-        and
-        revision_plan.revision_days
-        is not None
-    ):
-
-        revision_days = int(
-            revision_plan.revision_days
-        )
-
-    revision_days = max(
-        0,
-        min(
-            revision_days,
-            len(
-                remaining_study_dates
-            )
-        )
-    )
-
-    # ========================================================
-    # REMOVE REVISION PERIOD
-    # ========================================================
-
-    if revision_days > 0:
-
-        learning_dates = (
-            remaining_study_dates[
-                :-revision_days
-            ]
-        )
-
-    else:
-
-        learning_dates = list(
-            remaining_study_dates
-        )
-
-    # ========================================================
-    # ONLY LEARNING DAYS WITH REAL STUDY TIME
-    # ========================================================
-
-    learning_dates_with_time = []
-
-    for learning_date in (
-        learning_dates
-    ):
-
-        weekday = (
-            learning_date.weekday()
-        )
-
-        minutes = (
-            weekday_schedule[
-                weekday
-            ][
-                "minutes"
-            ]
-        )
-
-        if minutes > 0:
-
-            learning_dates_with_time.append(
-                learning_date
-            )
-
-    # ========================================================
-    # TOTAL REMAINING LEARNING TIME
-    # ========================================================
-
-    total_learning_minutes = sum(
-
-        weekday_schedule[
-            learning_date.weekday()
-        ][
-            "minutes"
-        ]
-
-        for learning_date
-        in learning_dates_with_time
-
-    )
-
-    today_minutes = (
-        weekday_schedule[
-            today.weekday()
-        ][
-            "minutes"
-        ]
-    )
-
-    today_is_learning_day = (
-        today
-        in learning_dates_with_time
-        and
-        today_minutes > 0
-        and
-        total_learning_minutes > 0
-    )
-
-    # ========================================================
-    # BUILD BOOK TARGETS
-    # ========================================================
+    plan = get_daily_review_plan(request.user, today)
+    targets = plan.study_targets.get("books", {})
+    exam = final_exam_dates([subject], today)[subject.pk]
+    revision_days = SubjectRevisionPlan.objects.filter(subject=subject).values_list("revision_days", flat=True).first() or 0
+    week = weekly_minutes(request.user)
+    _, cutoff = subject_study_window(today, exam, revision_days, week)
+    learning_minutes = study_minutes_between(today, cutoff, week) if cutoff else 0
+    learning_days = study_day_count(today, cutoff, week) if cutoff else 0
 
     book_items = []
-
-    for textbook in textbooks:
-
-        pages_summarized = min(
-            textbook.pages_summarized,
-            textbook.page_count,
-        )
-
-        remaining_pages = max(
-            0,
-            (
-                textbook.page_count
-                -
-                pages_summarized
-            )
-        )
-
-        completed_today = (
-            textbook.last_summary_date
-            == today
-        )
-
-        target_pages = 0
-
-        exact_target = 0
-
-        # ----------------------------------------------------
-        # TODAY'S TARGET
-        #
-        # Remaining pages are distributed according to
-        # today's share of the remaining learning time.
-        #
-        # Tomorrow this calculation automatically uses:
-        #
-        # - fewer remaining pages
-        # - less remaining learning time
-        #
-        # therefore automatically rebalancing the plan.
-        # ----------------------------------------------------
-
-        if (
-            remaining_pages > 0
-            and
-            today_is_learning_day
-            and
-            not completed_today
-        ):
-
-            exact_target = (
-                remaining_pages
-                *
-                (
-                    today_minutes
-                    /
-                    total_learning_minutes
-                )
-            )
-
-            target_pages = int(
-                exact_target
-                + 0.5
-            )
-
-            target_pages = max(
-                1,
-                target_pages
-            )
-
-            target_pages = min(
-                target_pages,
-                remaining_pages
-            )
-
-        # ----------------------------------------------------
-        # PROGRESS PERCENT
-        # ----------------------------------------------------
-
-        if textbook.page_count > 0:
-
-            progress_percentage = round(
-                (
-                    pages_summarized
-                    /
-                    textbook.page_count
-                )
-                * 100
-            )
-
-        else:
-
-            progress_percentage = 0
-
-        book_items.append(
-            {
-                "textbook":
-                    textbook,
-
-                "pages_summarized":
-                    pages_summarized,
-
-                "remaining_pages":
-                    remaining_pages,
-
-                "target_pages":
-                    target_pages,
-
-                "exact_target":
-                    round(
-                        exact_target,
-                        2
-                    ),
-
-                "completed_today":
-                    completed_today,
-
-                "complete":
-                    (
-                        remaining_pages
-                        == 0
-                    ),
-
-                "progress_percentage":
-                    progress_percentage,
-            }
-        )
-
+    for book in textbooks:
+        summarized = min(book.pages_summarized, book.page_count)
+        remaining = book.page_count - summarized
+        completed_today = book.last_summary_date == today
+        target = 0 if completed_today else min(remaining, targets.get(str(book.pk), 0))
+        book_items.append({
+            "textbook": book, "pages_summarized": summarized, "remaining_pages": remaining,
+            "target_pages": target, "completed_today": completed_today, "complete": remaining == 0,
+            "progress_percentage": round(summarized * 100 / book.page_count) if book.page_count else 0,
+        })
     return {
-        "today":
-            today,
-
-        "parsed_exam_date":
-            parsed_exam_date,
-
-        "revision_days":
-            revision_days,
-
-        "learning_days_left":
-            len(
-                learning_dates
-            ),
-
-        "today_is_learning_day":
-            today_is_learning_day,
-
-        "today_minutes":
-            today_minutes,
-
-        "total_learning_minutes":
-            total_learning_minutes,
-
-        "today_study_time":
-            summary_format_minutes(
-                today_minutes
-            ),
-
-        "total_learning_time":
-            summary_format_minutes(
-                total_learning_minutes
-            ),
-
-        "book_items":
-            book_items,
+        "book_items": book_items,
+        "today_is_learning_day": bool(cutoff and today <= cutoff and plan.available_minutes),
+        "today_study_time": summary_format_minutes(plan.available_minutes),
+        "total_learning_time": summary_format_minutes(learning_minutes),
+        "learning_days_left": learning_days,
+        "revision_days": revision_days,
     }
 
 
@@ -5535,7 +4937,6 @@ def book_summary(
         calculate_book_summary_targets(
             request=request,
             subject=database_subject,
-            subject_data=subject_data,
             textbooks=textbooks,
         )
     )
@@ -7076,13 +6477,11 @@ def note_list(
         "subject_review"
     ):
 
-        notes = (
-            notes.exclude(
-                last_studied_date=(
-                    timezone.localdate()
-                )
-            )
-        )
+        if review_origin(request) in {"standard", "garden"}:
+            plan = get_daily_review_plan(request.user)
+            notes = notes.filter(pk__in=remaining_study_notes(request.user, plan).values("pk"))
+        else:
+            notes = notes.exclude(last_studied_date=timezone.localdate())
 
     # ========================================================
     # RENDER
@@ -7139,6 +6538,9 @@ def note_detail(
     today = (
         timezone.localdate()
     )
+    daily_notes = review_origin(request) in {"standard", "garden"}
+    note_queue_scope = "daily" if daily_notes else "subject"
+
 
     # ========================================================
     # REVIEW MODE
@@ -7448,7 +6850,7 @@ def note_detail(
     ):
 
         queue_key = (
-            f"subject_note_review_queue_"
+            f"{note_queue_scope}_note_review_queue_"
             f"{subject.id}"
         )
 
@@ -7479,23 +6881,11 @@ def note_detail(
             note.id not in queue
         ):
 
-            queue = list(
-                Note.objects
-                .filter(
-                    subject=subject
-                )
-                .exclude(
-                    last_studied_date=today
-                )
-                .order_by(
-                    "created",
-                    "id",
-                )
-                .values_list(
-                    "id",
-                    flat=True,
-                )
-            )
+            notes = Note.objects.filter(subject=subject).exclude(last_studied_date=today)
+            if daily_notes:
+                plan = get_daily_review_plan(request.user, today)
+                notes = remaining_study_notes(request.user, plan).filter(subject=subject)
+            queue = list(notes.order_by("created", "pk").values_list("pk", flat=True))
 
             # ------------------------------------------------
             # SAFETY:
@@ -7770,7 +7160,7 @@ def note_detail(
             ):
 
                 queue_key = (
-                    f"subject_note_review_queue_"
+                    f"{note_queue_scope}_note_review_queue_"
                     f"{subject.id}"
                 )
 
@@ -7954,7 +7344,7 @@ def note_detail(
                 # --------------------------------------------
 
                 queue_key = (
-                    f"subject_note_review_queue_"
+                    f"{note_queue_scope}_note_review_queue_"
                     f"{subject.id}"
                 )
 

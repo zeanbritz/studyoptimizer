@@ -42,9 +42,10 @@ from .models import (
 from .availability import availability_days, parse_availability
 from .garden import garden_state
 from .review_planner import (
+    exam_deadline_status,
     get_daily_review_plan,
     remaining_review_ids,
-    review_capacity_outlook,
+    remaining_study_notes,
 )
 
 
@@ -73,7 +74,7 @@ def dashboard(request):
     today = timezone.localdate()
     review_plan = None
     planned_review_ids = []
-    review_outlook = None
+    exam_deadlines = []
     due_assessment_events = (
         due_reminders(request.user, today) if onboarding_complete else []
     )
@@ -222,7 +223,7 @@ def dashboard(request):
 
         review_plan = get_daily_review_plan(request.user, today)
         planned_review_ids = remaining_review_ids(request.user, review_plan)
-        review_outlook = review_capacity_outlook(request.user, today)
+        exam_deadlines = exam_deadline_status(request.user, review_plan)
 
         # ====================================================
         # DEFINITIONS
@@ -697,13 +698,7 @@ def dashboard(request):
         # ====================================================
 
         notes = (
-            Note.objects
-            .filter(
-                subject__in=accessible_subjects(request.user)
-            )
-            .exclude(
-                last_studied_date=today
-            )
+            remaining_study_notes(request.user, review_plan)
             .select_related(
                 "subject"
             )
@@ -775,169 +770,23 @@ def dashboard(request):
         # BOOK SUMMARIES
         # ====================================================
 
-        from learning.views import (
-            calculate_book_summary_targets,
-        )
-
-        for (
-            subject_index,
-            subject_data
-        ) in enumerate(
-            session_subjects
-        ):
-
-            database_subject = None
-
-            database_subject_id = (
-                subject_data.get(
-                    "database_id"
-                )
-            )
-
-            try:
-
-                database_subject_id = int(
-                    database_subject_id
-                )
-
-            except (
-                TypeError,
-                ValueError
-            ):
-
-                database_subject_id = None
-
-            if database_subject_id:
-
-                database_subject = (
-                    Subject.objects
-                    .filter(
-                        id=database_subject_id,
-                        user=request.user,
-                    )
-                    .first()
-                )
-
-            if not database_subject:
-
-                subject_name = (
-                    subject_data.get(
-                        "name",
-                        ""
-                    )
-                    .strip()
-                )
-
-                if subject_name:
-
-                    database_subject = (
-                        Subject.objects
-                        .filter(
-                            user=request.user,
-                            name=subject_name,
-                        )
-                        .first()
-                    )
-
-            if not database_subject:
-
+        book_groups = {}
+        page_targets = review_plan.study_targets.get("books", {})
+        books = SubjectTextbook.objects.filter(
+            pk__in=page_targets, subject__in=accessible_subjects(request.user),
+        ).exclude(last_summary_date=today).select_related("subject").order_by("subject__name", "pk")
+        for book in books:
+            pages = min(page_targets[str(book.pk)], book.page_count - book.pages_summarized)
+            subject_index = find_subject_index(book.subject)
+            if pages <= 0 or subject_index is None:
                 continue
-
-            textbooks = list(
-                SubjectTextbook.objects
-                .filter(
-                    subject=database_subject
-                )
-                .order_by(
-                    "created",
-                    "id",
-                )
-            )
-
-            if not textbooks:
-
-                continue
-
-            schedule_data = (
-                calculate_book_summary_targets(
-                    request=request,
-                    subject=database_subject,
-                    subject_data=subject_data,
-                    textbooks=textbooks,
-                )
-            )
-
-            book_items = (
-                schedule_data.get(
-                    "book_items",
-                    []
-                )
-            )
-
-            unfinished_books_today = []
-            pages_left_today = 0
-
-            for item in book_items:
-
-                if item.get(
-                    "complete",
-                    False
-                ):
-
-                    continue
-
-                if item.get(
-                    "completed_today",
-                    False
-                ):
-
-                    continue
-
-                target_pages = int(
-                    item.get(
-                        "target_pages",
-                        0
-                    )
-                    or 0
-                )
-
-                if target_pages <= 0:
-
-                    continue
-
-                unfinished_books_today.append(
-                    item
-                )
-
-                pages_left_today += (
-                    target_pages
-                )
-
-            if not unfinished_books_today:
-
-                continue
-
-            book_summary_subjects.append(
-                {
-                    "subject":
-                        database_subject,
-
-                    "subject_index":
-                        subject_index,
-
-                    "count":
-                        len(
-                            unfinished_books_today
-                        ),
-
-                    "pages":
-                        pages_left_today,
-                }
-            )
-
-        book_summary_total = len(
-            book_summary_subjects
-        )
+            group = book_groups.setdefault(book.subject_id, {
+                "subject": book.subject, "subject_index": subject_index, "count": 0, "pages": 0,
+            })
+            group["count"] += 1
+            group["pages"] += pages
+        book_summary_subjects = list(book_groups.values())
+        book_summary_total = len(book_summary_subjects)
 
     # ========================================================
     # RENDER
@@ -964,7 +813,7 @@ def dashboard(request):
             "due_assessment_events": due_assessment_events,
             "today": today,
             "review_plan": review_plan,
-            "review_outlook": review_outlook,
+            "exam_deadlines": exam_deadlines,
             "review_waiting_count": (
                 max(0, review_plan.overdue_count - len(review_plan.knowledge_unit_ids))
                 if review_plan else 0

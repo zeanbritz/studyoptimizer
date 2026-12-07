@@ -330,7 +330,6 @@
 
         .today-plan-header h2 { margin: 0; color: #24698f; font-size: 30px; line-height: 1.15; }
         .today-plan-header p { margin: 0; color: #5f7f90; font-size: 13px; font-weight: 600; }
-        .review-capacity-warning { margin: -5px 0 16px; padding: 12px 15px; border: 1px solid #ead8a6; border-radius: 11px; background: #fffaf0; color: #72561d; font-size: 13px; line-height: 1.5; }
         .today-plan-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
 
         .today-plan-column { min-width: 0; padding: 18px; border: 1px solid #dfe5e2; border-bottom: 4px solid #d2dad6; border-radius: 14px; background: white; }
@@ -767,6 +766,12 @@
             }
         }
 
+        .plan-deadlines { display: grid; gap: 10px; margin: 0 0 18px; }
+        .plan-deadline { display: grid; gap: 5px; padding: 12px 15px; border: 1px solid #d9e4e7; border-radius: 12px; background: #f6fafb; color: #344e5c; overflow-wrap: anywhere; }
+        .plan-deadline header { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; }
+        .plan-deadline p { margin: 0; font-size: .85rem; }
+        .plan-deadline--attention { border-color: #e4d1a0; background: #fff9e9; color: #624b1f; }
+        .plan-deadline a { color: inherit; font-weight: 700; }
         .today-plan .plan-section + .plan-section { margin-top: 23px; }
         .today-plan .plan-section-heading {
             display: flex;
@@ -903,6 +908,8 @@
 
 
                 </div>
+
+                {% include 'dashboard/partials/exam_deadlines.html' %}
 
                 <div id="today-plan-standard" role="tabpanel" aria-labelledby="plan-standard-tab">
                     {% include 'dashboard/partials/today_standard.html' %}

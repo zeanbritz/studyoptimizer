@@ -1,16 +1,18 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from exams.models import AssessmentEvent
 from learning.models import (
     BulletList,
     Comparison,
     Definition,
     Formula,
     KnowledgeUnit,
+    Note,
     StepList,
     StudentKnowledge,
     Subject,
@@ -18,6 +20,8 @@ from learning.models import (
 
 from .models import DailyReviewPlan, StudyAvailability, SubjectRevisionPlan, SubjectTextbook
 from .review_planner import (
+    REVIEW_INTERVAL_DAYS,
+    WEEKDAYS,
     get_daily_review_plan,
     remaining_review_ids,
     review_capacity_outlook,
@@ -322,7 +326,7 @@ class ReviewPlannerTests(TestCase):
         today = timezone.localdate(now)
         weekday = today.strftime("%A").lower()
         setattr(self.availability, f"{weekday}_enabled", True)
-        setattr(self.availability, f"{weekday}_time", "00:20")
+        setattr(self.availability, f"{weekday}_time", "03:00")
         self.availability.save()
         StudentKnowledge.objects.bulk_create([
             StudentKnowledge(
@@ -366,3 +370,152 @@ class ReviewPlannerTests(TestCase):
             student=self.user, knowledge_unit__in=due_units[:10] + due_units[24:29],
         ).update(last_correct_review=now)
         assert_review_counts(14, 8)
+
+
+    def set_daily_time(self, duration):
+        for weekday in WEEKDAYS:
+            setattr(self.availability, f"{weekday}_enabled", True)
+            setattr(self.availability, f"{weekday}_time", duration)
+        self.availability.save()
+
+    def add_lists(self, count):
+        units = KnowledgeUnit.objects.bulk_create([
+            KnowledgeUnit(
+                subject=self.subject, title=f"List {i + 1}",
+                knowledge_type=KnowledgeUnit.KnowledgeType.BULLET_LIST, estimated_minutes=2,
+            )
+            for i in range(count)
+        ])
+        BulletList.objects.bulk_create([
+            BulletList(knowledge_unit=unit, question=unit.title) for unit in units
+        ])
+        return units
+
+    def test_month_to_exam_shows_large_list_library_alongside_textbook_and_notes(self):
+        today = timezone.localdate()
+        self.set_daily_time("02:00")
+        exam = today + timedelta(days=31)
+        self.subject.exam_date = exam
+        self.subject.save(update_fields=["exam_date"])
+        AssessmentEvent.objects.create(subject=self.subject, kind="exam", date=today + timedelta(days=12))
+        AssessmentEvent.objects.create(subject=self.subject, kind="exam", date=exam)
+        self.add_lists(304)
+        book = SubjectTextbook.objects.create(subject=self.subject, name="Textbook", page_count=3000)
+        note = Note.objects.create(subject=self.subject, title="New note", content="A note to read.")
+        DailyReviewPlan.objects.create(
+            user=self.user, day=today, settings_signature="old-cached-plan", knowledge_unit_ids=[],
+        )
+
+        self.client.force_login(self.user)
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertEqual(dashboard.status_code, 200)
+        plan = dashboard.context["review_plan"]
+        assigned = dashboard.context["due_list_total"]
+        self.assertGreater(assigned, 0)
+        self.assertLess(assigned, 304)
+        self.assertEqual(len(plan.knowledge_unit_ids), assigned)
+        self.assertEqual(plan.study_targets["notes"], [note.pk])
+        pages = plan.study_targets["books"][str(book.pk)]
+        self.assertGreater(pages, 0)
+        self.assertLessEqual(assigned * 4 + pages * 3 + 2, plan.available_minutes)
+        self.assertEqual(dashboard.context["exam_deadlines"][0]["exam_date"], exam)
+        self.assertEqual(dashboard.context["exam_deadlines"][0]["pending"], 304)
+        self.assertGreater(dashboard.context["exam_deadlines"][0]["shortfall_minutes"], 0)
+
+        garden = next(c for c in dashboard.context["garden_state"]["categories"] if c["id"] == "lists")
+        self.assertEqual(sum(leaf["count"] for leaf in garden["leaves"]), assigned)
+        for origin in ("standard", "garden"):
+            reviews = self.client.get(reverse("list_review_list", args=[0]), {"review_origin": origin})
+            self.assertEqual(reviews.context["due_list_count"], assigned)
+        study = self.client.get(reverse("book_summary", args=[0]))
+        self.assertEqual(study.context["target_total_today"], pages)
+        notes = self.client.get(reverse("note_list", args=[self.subject.pk]),
+                                {"mode": "subject_review", "review_origin": "standard"})
+        self.assertEqual(list(notes.context["notes"]), [note])
+
+        StudentKnowledge.objects.create(
+            student=self.user, knowledge_unit_id=plan.knowledge_unit_ids[0],
+            mastery_level=6, last_correct_review=timezone.now(),
+        )
+        updated = self.client.get(reverse("dashboard"))
+        self.assertEqual(updated.context["exam_deadlines"][0]["pending"], 303)
+        self.assertEqual(updated.context["due_list_total"], assigned - 1)
+        self.assertEqual(updated.context["review_plan"].knowledge_unit_ids, plan.knowledge_unit_ids)
+
+    def test_new_day_uses_actual_mastery_and_a_feasible_workload_finishes_before_buffer(self):
+        self.set_daily_time("06:00")
+        first_day = timezone.localdate()
+        self.subject.exam_date = first_day + timedelta(days=31)
+        self.subject.save(update_fields=["exam_date"])
+        units = self.add_lists(304)
+        book = SubjectTextbook.objects.create(subject=self.subject, name="Textbook", page_count=120)
+        Note.objects.bulk_create([
+            Note(subject=self.subject, title=f"Note {number}", content="Study note")
+            for number in range(12)
+        ])
+        progress = {
+            state.knowledge_unit_id: state for state in StudentKnowledge.objects.bulk_create([
+                StudentKnowledge(student=self.user, knowledge_unit=unit) for unit in units
+            ])
+        }
+        plan = get_daily_review_plan(self.user, first_day)
+        target = self.subject.exam_date - timedelta(days=4)
+        self.assertEqual(plan.study_targets["deadlines"][0]["target_date"], target.isoformat())
+
+        day = first_day
+        while day <= target:
+            plan = get_daily_review_plan(self.user, day)
+            if (day - first_day).days in {2, 10}:
+                day += timedelta(days=1)
+                continue
+            pages = plan.study_targets["books"].get(str(book.pk), 0)
+            if pages:
+                book.pages_summarized += pages
+                book.last_summary_date = day
+                book.save(update_fields=["pages_summarized", "last_summary_date"])
+            Note.objects.filter(pk__in=plan.study_targets["notes"]).update(last_studied_date=day)
+            now = timezone.make_aware(datetime.combine(day, time(10)))
+            for unit_id in remaining_review_ids(self.user, plan):
+                state = progress[unit_id]
+                if state.mastery_level < 6:
+                    state.mastery_level += 1
+                state.review_count += 1
+                state.correct_count += 1
+                state.last_reviewed = now
+                state.last_correct_review = now
+                state.next_review = now + timedelta(days=REVIEW_INTERVAL_DAYS[state.mastery_level])
+            StudentKnowledge.objects.bulk_update(
+                progress.values(),
+                ["mastery_level", "review_count", "correct_count", "last_reviewed", "last_correct_review", "next_review"],
+            )
+            self.assertEqual(remaining_review_ids(self.user, plan), [])
+            self.assertEqual(get_daily_review_plan(self.user, day).knowledge_unit_ids, plan.knowledge_unit_ids)
+            day += timedelta(days=1)
+        self.assertTrue(all(state.mastery_level == 6 for state in progress.values()))
+        self.assertEqual(book.pages_summarized, 120)
+        self.assertFalse(Note.objects.filter(subject=self.subject, last_studied_date__isnull=True).exists())
+
+    def test_exam_outlook_counts_shared_time_once(self):
+        self.set_daily_time("01:00")
+        today = timezone.localdate()
+        Subject.objects.filter(pk__in=(self.subject.pk, self.other.pk)).update(exam_date=today + timedelta(days=10))
+        self.add_definitions(self.subject, 20)
+        self.add_definitions(self.other, 20)
+        plans = get_daily_review_plan(self.user, today).study_targets["deadlines"]
+        self.assertEqual(len(plans), 2)
+        self.assertTrue(all(item["shortfall_minutes"] > 0 for item in plans))
+        self.assertEqual({item["pending"] for item in plans}, {20})
+
+    def test_exam_pulls_weak_material_forward_even_if_spaced_review_date_is_later(self):
+        self.set_daily_time("02:00")
+        today = timezone.localdate()
+        self.subject.exam_date = today + timedelta(days=30)
+        self.subject.save(update_fields=["exam_date"])
+        unit = self.add_lists(1)[0]
+        StudentKnowledge.objects.create(
+            student=self.user, knowledge_unit=unit, mastery_level=2, review_count=2,
+            last_correct_review=timezone.now() - timedelta(days=5),
+            next_review=timezone.now() + timedelta(days=40),
+        )
+        plan = get_daily_review_plan(self.user, today)
+        self.assertEqual(remaining_review_ids(self.user, plan), [unit.pk])
