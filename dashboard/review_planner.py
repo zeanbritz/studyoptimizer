@@ -142,7 +142,7 @@ class ReviewTarget:
         return [item_id for _, item_id in sorted(self.choices)[:quota]]
 
 
-def _allocate_maintenance(maintenance, available, review_ids, note_ids):
+def _allocate_maintenance(maintenance, available, review_ids):
     """Only practice with no exam deadline uses spare study time."""
     queues = {
         key: deque((item_id, cost) for _, item_id, cost in sorted(items))
@@ -155,8 +155,7 @@ def _allocate_maintenance(maintenance, available, review_ids, note_ids):
         if not queues[key]:
             del queues[key]
         if cost <= available:
-            assigned = note_ids if key[1] == "note" else review_ids
-            assigned.append(item_id)
+            review_ids.append(item_id)
             minutes[key] += cost
             available -= cost
 
@@ -164,7 +163,7 @@ def _allocate_maintenance(maintenance, available, review_ids, note_ids):
 def _build_plan(day, week, subjects, exams, revision, books, notes, units, progress, previous):
     windows = {s.pk: subject_study_window(day, exams[s.pk], revision.get(s.pk, 0)) for s in subjects}
     targets = defaultdict(ReviewTarget)
-    note_groups = defaultdict(list)
+    unread_note_ids = []
     maintenance = defaultdict(list)
     forecasts = {
         s.pk: {"subject_id": s.pk, "subject": s.name, "exam_date": exams[s.pk].isoformat(),
@@ -214,16 +213,15 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
             lane.choices.append((rank, unit.pk))
 
     for note in notes:
+        if note.last_studied_date:
+            continue
+        unread_note_ids.append(note.pk)
         target, _ = windows[note.subject_id]
-        read_on = note.last_studied_date
-        if target and not read_on:
-            note_groups[note.subject_id].append(note.pk)
+        if target:
             forecasts[note.subject_id]["unread_notes"] += 1
             obligations[note.subject_id].append(
                 (target, max(day, exams[note.subject_id] - DAY), MINUTES_PER_NOTE),
             )
-        elif target is None and read_on != day:
-            maintenance[note.subject_id, "note"].append(((read_on or date.min, note.pk), note.pk, MINUTES_PER_NOTE))
 
     page_targets = {}
     for book in books:
@@ -251,24 +249,20 @@ def _build_plan(day, week, subjects, exams, revision, books, notes, units, progr
         # A timetable edit can update the forecast without refilling today's
         # required targets after the student completes some of them.
         dated_unit_ids = {unit.pk for unit in units if exams[unit.subject_id]}
-        dated_note_ids = {note.pk for note in notes if exams[note.subject_id]}
         review_ids = [pk for pk in previous.knowledge_unit_ids if pk in dated_unit_ids]
-        note_ids = [pk for pk in previous.study_targets["notes"] if pk in dated_note_ids]
+        note_ids = previous.study_targets["notes"]
         page_targets = previous.study_targets["books"]
     else:
         review_ids = [
             item_id for (subject_id, _), lane in targets.items()
             for item_id in lane.assign(_days_through(day, windows[subject_id][0]))
         ]
-        note_ids = []
-        for subject_id, ids in note_groups.items():
-            days = _days_through(day, windows[subject_id][0])
-            note_ids.extend(ids[:(len(ids) + days - 1) // days])
+        note_ids = unread_note_ids
 
     required_minutes = (sum(costs[pk] for pk in review_ids) + len(note_ids) * MINUTES_PER_NOTE
                         + sum(page_targets.values()) * MINUTES_PER_SUMMARY_PAGE)
     spare = week[day.weekday()] - required_minutes
-    _allocate_maintenance(maintenance, spare, review_ids, note_ids)
+    _allocate_maintenance(maintenance, spare, review_ids)
     outlook = _capacity_forecast(day, week, forecasts, obligations)
     return review_ids, note_ids, page_targets, outlook, backlog, sum(costs[pk] for pk in review_ids)
 
@@ -319,7 +313,7 @@ def get_daily_review_plan(user, day=None):
     notes = list(Note.objects.filter(subject_id__in=subject_ids).only("subject_id", "last_studied_date").order_by("pk"))
     units = list(_reviewable_units(user).only("subject_id", "knowledge_type", "estimated_minutes").order_by("pk"))
     deadline_inputs = (
-        9, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
+        10, [(s.pk, s.name, exams[s.pk], revision.get(s.pk)) for s in subjects],
         [(b.pk, b.subject_id, b.page_count) for b in books],
         [(n.pk, n.subject_id) for n in notes],
         [(u.pk, u.subject_id, u.knowledge_type) for u in units],

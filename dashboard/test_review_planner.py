@@ -24,6 +24,7 @@ from .review_planner import (
     WEEKDAYS,
     get_daily_review_plan,
     remaining_review_ids,
+    remaining_study_notes,
     review_capacity_outlook,
 )
 
@@ -559,3 +560,25 @@ class ReviewPlannerTests(TestCase):
             self.assertEqual(updated.study_targets["notes"], original.study_targets["notes"])
             self.assertEqual(updated.study_targets["books"], original.study_targets["books"])
             self.assertEqual(updated.study_targets["deadlines"][0]["shortfall_minutes"], 0)
+
+    def test_outstanding_notes_are_all_assigned_once_with_or_without_an_exam(self):
+        today = timezone.localdate()
+        self.set_daily_time("00:00")
+        self.subject.exam_date = today + timedelta(days=30)
+        self.subject.save(update_fields=["exam_date"])
+        notes = Note.objects.bulk_create([
+            Note(subject=subject, title=f"Note {number}", content="Study note")
+            for subject in (self.subject, self.other)
+            for number in range(8)
+        ])
+        Note.objects.create(
+            subject=self.subject, title="Already read", content="Study note",
+            last_studied_date=today - timedelta(days=1),
+        )
+
+        plan = get_daily_review_plan(self.user, today)
+        self.assertCountEqual(plan.study_targets["notes"], [note.pk for note in notes])
+        Note.objects.filter(pk__in=[note.pk for note in notes[:-1]]).update(last_studied_date=today)
+        self.assertEqual(list(remaining_study_notes(self.user, plan)), [notes[-1]])
+        tomorrow = get_daily_review_plan(self.user, today + timedelta(days=1))
+        self.assertEqual(tomorrow.study_targets["notes"], [notes[-1].pk])
