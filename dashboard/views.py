@@ -21,7 +21,7 @@ from learning.models import (
     Note,
     Comparison,
 )
-from learning.review_navigation import review_origin, with_origin
+from learning.review_navigation import read_editor_url, review_origin, with_origin
 from exams.reminders import due_reminders
 from accounts.entitlements import (
     accessible_subjects,
@@ -4369,6 +4369,7 @@ def read_definition(request, definition_id):
     return render(request, "dashboard/read_definition.html", {
         "definition": current,
         "subject": current.knowledge_unit.subject,
+        "edit_url": read_editor_url(request, "edit_definition", current.pk, reader_url(current.pk)),
         "position": position + 1,
         "total": len(definition_ids),
         "previous_url": reader_url(definition_ids[position - 1]) if position else None,

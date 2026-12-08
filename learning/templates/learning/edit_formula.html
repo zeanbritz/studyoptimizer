@@ -809,7 +809,7 @@
 
 
             <a
-                href="{% url 'formula_detail' formula.id %}"
+                href="{% if read_return_url %}{{ read_return_url }}{% else %}{% url 'formula_detail' formula.id %}{% endif %}"
                 class="back-button"
             >
                 ←
@@ -1262,7 +1262,7 @@
 
 
                     <a
-                        href="{% url 'formula_detail' formula.id %}"
+                        href="{% if read_return_url %}{{ read_return_url }}{% else %}{% url 'formula_detail' formula.id %}{% endif %}"
                         class="footer-button"
                     >
                         Cancel

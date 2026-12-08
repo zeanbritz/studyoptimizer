@@ -207,6 +207,74 @@ class ReviewNavigationTests(TestCase):
                     [link.get("href") for link in Links(response.content.decode()).links],
                 )
 
+    def test_readers_edit_each_type_and_return_to_the_same_item(self):
+        cases = [
+            ("read_definition", [self.definition.pk], "edit_definition", {
+                "term": "Edited atom", "definition": "A revised unit of matter",
+            }, "Edited atom"),
+            ("read_review_item", ["formula", self.formula.pk], "edit_formula", {
+                "title": "Edited equation", "formula_structure": self.formula.structure,
+            }, "Edited equation"),
+            ("read_review_item", ["list", self.bullet.pk], "edit_list", {
+                "list_name": "Edited list", "item_text": ["Nucleus"],
+            }, "Edited list"),
+            ("read_review_item", ["step", self.steps.pk], "edit_steps", {
+                "question": "Edited steps", "step_text": ["Measure"],
+            }, "Edited steps"),
+            ("read_review_item", ["comparison", self.comparison.pk], "edit_comparison", {
+                "comparison_name": "Edited comparison",
+                "comparison_data": json.dumps({
+                    "columns": ["Gas", "Liquid"],
+                    "rows": [{"name": "Volume", "cells": ["Variable", "Fixed"]}],
+                }),
+            }, "Edited comparison"),
+            ("note_detail", [self.note.pk], "edit_note", {
+                "title": "Edited note", "content": "A revised laboratory note.",
+            }, "Edited note"),
+        ]
+
+        for reader, args, editor, changes, edited_title in cases:
+            with self.subTest(editor=editor):
+                reader_path = reverse(reader, args=args)
+                params = {"subject_id": str(self.subject.pk), "review_origin": "library"}
+                if reader == "note_detail":
+                    params["mode"] = "global_review"
+                response = self.client.get(reader_path, params)
+                self.assertEqual(response.status_code, 200)
+
+                editor_path = reverse(editor, args=[args[-1]])
+                edit_link = next(
+                    link["href"] for link in Links(response.content.decode()).links
+                    if urlsplit(link.get("href", "")).path == editor_path
+                )
+                edit_response = self.client.get(edit_link)
+                self.assertEqual(edit_response.status_code, 200)
+                cancel_link = next(
+                    link["href"] for link in Links(edit_response.content.decode()).links
+                    if link.get("class") in {"cancel-button", "footer-button"}
+                    and urlsplit(link.get("href", "")).path == reader_path
+                )
+                self.assertEqual(
+                    parse_qs(urlsplit(cancel_link).query),
+                    {name: [value] for name, value in params.items()},
+                )
+
+                saved = self.client.post(edit_link, changes, follow=True)
+                self.assertEqual(saved.redirect_chain, [(cancel_link, 302)])
+                self.assertContains(saved, edited_title)
+
+    def test_read_editor_return_is_bound_to_the_item(self):
+        reader = self.client.get(reverse("note_detail", args=[self.note.pk]), {
+            "mode": "global_review", "review_origin": "library",
+        })
+        token_query = urlsplit(reader.context["edit_url"]).query
+        second = Note.objects.create(subject=self.subject, title="Another note", content="Content")
+        edited = self.client.post(
+            reverse("edit_note", args=[second.pk]) + "?" + token_query,
+            {"title": "Updated note", "content": second.content},
+        )
+        self.assertEqual(edited.url, reverse("note_detail", args=[second.pk]))
+
     def test_testing_from_each_testable_library_returns_to_that_library(self):
         testing_cases = [
             ("review_definitions", "practice_definition_review", self.definition),

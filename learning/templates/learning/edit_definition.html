@@ -431,10 +431,10 @@
                 </div>
 
                 <a
-                    href="{{ review_resume_url|default_if_none:'' }}{% if not review_resume_url %}{% url 'definition_list' subject_id=subject.id %}{% endif %}"
+                    href="{% if read_return_url %}{{ read_return_url }}{% else %}{{ review_resume_url|default_if_none:'' }}{% if not review_resume_url %}{% url 'definition_list' subject_id=subject.id %}{% endif %}{% endif %}"
                     class="back-button"
                 >
-                    {% if review_resume_url %}Back to Review{% else %}← Back to Definitions{% endif %}
+                    {% if read_return_url or review_resume_url %}Back to Review{% else %}← Back to Definitions{% endif %}
                 </a>
             </header>
 
@@ -525,7 +525,7 @@
 
                     <div class="form-footer">
                         <a
-                            href="{{ review_resume_url|default_if_none:'' }}{% if not review_resume_url %}{% url 'definition_list' subject_id=subject.id %}{% endif %}"
+                            href="{% if read_return_url %}{{ read_return_url }}{% else %}{{ review_resume_url|default_if_none:'' }}{% if not review_resume_url %}{% url 'definition_list' subject_id=subject.id %}{% endif %}{% endif %}"
                             class="cancel-button"
                         >
                             {% if review_resume_url %}Continue Review{% else %}Cancel{% endif %}

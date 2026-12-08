@@ -11,14 +11,14 @@ from django.views.decorators.http import require_GET
 from accounts.entitlements import accessible_subjects
 
 from learning.models import BulletList, Comparison, Formula, StepList
-from learning.review_navigation import review_origin, with_origin
+from learning.review_navigation import read_editor_url, review_origin, with_origin
 
 
 REVIEW_TYPES = {
-    "formula": (Formula, "review_formulas", "Formula"),
-    "list": (BulletList, "review_lists", "List"),
-    "step": (StepList, "review_steps", "Steps"),
-    "comparison": (Comparison, "review_comparisons", "Comparison"),
+    "formula": (Formula, "review_formulas", "Formula", "edit_formula"),
+    "list": (BulletList, "review_lists", "List", "edit_list"),
+    "step": (StepList, "review_steps", "Steps", "edit_steps"),
+    "comparison": (Comparison, "review_comparisons", "Comparison", "edit_comparison"),
 }
 
 
@@ -29,7 +29,7 @@ def read_review_item(request, kind, item_id):
     if kind not in REVIEW_TYPES:
         raise Http404("Unknown review type")
 
-    model, list_url_name, label = REVIEW_TYPES[kind]
+    model, list_url_name, label, editor = REVIEW_TYPES[kind]
     items = model.objects.filter(
         knowledge_unit__subject__in=accessible_subjects(request.user),
         knowledge_unit__active=True,
@@ -74,6 +74,7 @@ def read_review_item(request, kind, item_id):
             current.knowledge_unit.title if kind == "formula" else
             current.name if kind == "comparison" else current.question
         ),
+        "edit_url": read_editor_url(request, editor, current.pk, read_url(current.pk)),
         "position": position + 1,
         "total": len(item_ids),
         "previous_url": read_url(item_ids[position - 1]) if position else None,

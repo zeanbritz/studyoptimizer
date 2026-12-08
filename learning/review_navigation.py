@@ -18,6 +18,8 @@ REVIEW_ROUTES = {
 LIBRARY_ROUTES = {"review_definitions", "review_formulas", "review_lists", "review_steps", "review_comparisons", "review_notes"}
 DEFINITION_EDIT_RESUME_SALT = "studigarden.definition-edit-resume.v1"
 DEFINITION_EDIT_RESUME_MAX_AGE = 4 * 60 * 60
+READ_EDITOR_RETURN_SALT = "studigarden.read-editor-return.v1"
+READ_EDITOR_RETURN_MAX_AGE = 4 * 60 * 60
 
 
 def review_origin(request):
@@ -66,6 +68,32 @@ def return_url(request, subject=None, library_route=None):
     if index is not None:
         return reverse("subject_detail", kwargs={"subject_index": index}) + "?review_return=1"
     return reverse("dashboard")
+
+
+def read_editor_url(request, editor, item_id, reader_url):
+    """Link to the regular editor with a return to the server-built reader URL."""
+    token = signing.dumps(
+        [request.user.pk, editor, item_id, reader_url],
+        salt=READ_EDITOR_RETURN_SALT,
+    )
+    return reverse(editor, args=[item_id]) + "?" + urlencode({"read_return": token})
+
+
+def read_editor_return_url(request, editor, item_id):
+    token = request.GET.get("read_return")
+    if not token:
+        return None
+    try:
+        user_id, token_editor, token_item_id, url = signing.loads(
+            token,
+            salt=READ_EDITOR_RETURN_SALT,
+            max_age=READ_EDITOR_RETURN_MAX_AGE,
+        )
+    except (signing.BadSignature, ValueError):
+        return None
+    if (user_id, token_editor, token_item_id) == (request.user.pk, editor, item_id):
+        return url
+    return None
 
 
 def definition_edit_resume_token(

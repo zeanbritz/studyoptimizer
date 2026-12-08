@@ -327,7 +327,7 @@
                     <p>{{ subject.name }}</p>
                 </div>
 
-                <a href="{% url 'note_detail' note_id=note.id %}" class="back-button">
+                <a href="{% if read_return_url %}{{ read_return_url }}{% else %}{% url 'note_detail' note_id=note.id %}{% endif %}" class="back-button">
                     ← Back to Note
                 </a>
             </header>
@@ -404,7 +404,7 @@
                     </details>
 
                     <div class="form-footer">
-                        <a href="{% url 'note_detail' note_id=note.id %}" class="cancel-button">Cancel</a>
+                        <a href="{% if read_return_url %}{{ read_return_url }}{% else %}{% url 'note_detail' note_id=note.id %}{% endif %}" class="cancel-button">Cancel</a>
                         <button type="submit" class="save-button">Save Changes</button>
                     </div>
                 </form>

@@ -46,7 +46,13 @@ from dashboard.review_planner import (
 from dashboard.pdf_lab_session import get_candidate, get_scan, mark_saved
 from dashboard.formula_detection import pasted_equation_to_structure
 from accounts.entitlements import accessible_subjects, can_use_pdf_summarizer, free_learning_item_limit
-from .review_navigation import definition_edit_resume_url, review_origin
+from .review_navigation import (
+    definition_edit_resume_url,
+    read_editor_return_url,
+    read_editor_url,
+    review_origin,
+    with_origin,
+)
 
 
 # ============================================================
@@ -1650,6 +1656,8 @@ def edit_formula(
     # POST
     # ========================================================
 
+    read_return_url = read_editor_return_url(request, "edit_formula", formula.pk)
+
     if request.method == "POST":
 
         # ----------------------------------------------------
@@ -1894,6 +1902,9 @@ def edit_formula(
             # DONE
             # =================================================
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             return redirect(
                 "formula_detail",
                 formula_id=formula.id
@@ -1913,6 +1924,7 @@ def edit_formula(
         request,
         "learning/edit_formula.html",
         {
+            "read_return_url": read_return_url,
             "formula":
                 formula,
 
@@ -3956,6 +3968,8 @@ def edit_definition(
     # POST
     # ========================================================
 
+    read_return_url = read_editor_return_url(request, "edit_definition", definition.pk)
+
     if request.method == "POST":
 
         term = request.POST.get(
@@ -4048,6 +4062,9 @@ def edit_definition(
 
             definition.save()
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             if review_resume_url:
                 return redirect(review_resume_url)
 
@@ -4061,6 +4078,7 @@ def edit_definition(
         request,
         "learning/edit_definition.html",
         {
+            "read_return_url": read_return_url,
             "definition":
                 definition,
 
@@ -4641,6 +4659,8 @@ def edit_steps(request, step_list_id):
     ]
     error = None
 
+    read_return_url = read_editor_return_url(request, "edit_steps", step_list.pk)
+
     if request.method == "POST":
         question = request.POST.get(
             "question", ""
@@ -4741,6 +4761,9 @@ def edit_steps(request, step_list_id):
                     )
                 ])
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             if subject_index is not None:
                 return redirect(
                     "step_review_list",
@@ -4758,6 +4781,7 @@ def edit_steps(request, step_list_id):
         request,
         "learning/edit_steps.html",
         {
+            "read_return_url": read_return_url,
             "step_list": step_list,
             "subject": subject,
             "subject_index": subject_index,
@@ -5814,6 +5838,8 @@ def edit_list(
     ]
     error = None
 
+    read_return_url = read_editor_return_url(request, "edit_list", bullet_list.pk)
+
     if request.method == "POST":
 
         list_name = request.POST.get(
@@ -5953,6 +5979,9 @@ def edit_list(
                     ]
                 )
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             if subject_index is not None:
                 return redirect(
                     "list_review_list",
@@ -5973,6 +6002,7 @@ def edit_list(
         request,
         "learning/edit_list.html",
         {
+            "read_return_url": read_return_url,
             "bullet_list": bullet_list,
             "subject": subject,
             "subject_index": subject_index,
@@ -7394,10 +7424,21 @@ def note_detail(
     # RENDER
     # ========================================================
 
+    edit_url = reverse("edit_note", args=[note.pk])
+    if review_mode != "browse":
+        query = {"mode": review_mode}
+        if global_subject_id is not None:
+            query["subject_id"] = global_subject_id
+        reader_url = reverse("note_detail", args=[note.pk]) + "?" + urlencode(query)
+        edit_url = read_editor_url(
+            request, "edit_note", note.pk, with_origin(reader_url, review_origin(request))
+        )
+
     return render(
         request,
         "learning/note_detail.html",
         {
+            "edit_url": edit_url,
             "note":
                 note,
 
@@ -7613,6 +7654,8 @@ def edit_note(
     # SAVE CHANGES
     # ========================================================
 
+    read_return_url = read_editor_return_url(request, "edit_note", note.pk)
+
     if (
         request.method
         ==
@@ -7719,6 +7762,9 @@ def edit_note(
                 ]
             )
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             return redirect(
                 "note_detail",
                 note_id=note.id,
@@ -7732,6 +7778,7 @@ def edit_note(
         request,
         "learning/edit_note.html",
         {
+            "read_return_url": read_return_url,
             "note":
                 note,
 
@@ -8533,6 +8580,8 @@ def edit_comparison(
             }
         )
 
+    read_return_url = read_editor_return_url(request, "edit_comparison", comparison.pk)
+
     if request.method == "POST":
         comparison_name = request.POST.get(
             "comparison_name",
@@ -8750,6 +8799,9 @@ def edit_comparison(
                             ),
                         )
 
+            if read_return_url:
+                return redirect(read_return_url)
+
             return redirect(
                 "subject_detail",
                 subject_index=subject_index,
@@ -8759,6 +8811,7 @@ def edit_comparison(
         request,
         "learning/edit_comparison.html",
         {
+            "read_return_url": read_return_url,
             "comparison": comparison,
             "subject": subject,
             "subject_index": subject_index,
