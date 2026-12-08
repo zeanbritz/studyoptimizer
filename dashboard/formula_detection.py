@@ -149,6 +149,29 @@ def _relative_change(equation, recent_lines):
     return f"{label} = ({new} - {old}) / {old}"
 
 
+def _join_wrapped_equation(raw, below):
+    """Reconnect a formula broken at the right margin before parsing it."""
+    line, continuation = clean(raw), clean(below)
+    if (
+        len(line) < 65 or line.count("=") != 1 or "=" in continuation
+        or len(raw) - len(raw.lstrip()) != len(below) - len(below.lstrip())
+        or not re.match(r"^(?:[a-z]|[+−–*/×÷)])", continuation)
+    ):
+        return None
+    unclosed = any(line.count(left) > line.count(right) for left, right in ("()", "[]", "{}"))
+    named_denominator = "/" in line and re.fullmatch(
+        r"(?:after|before|per|at|during)\s+[\w -]{2,30}", continuation, re.I,
+    )
+    if not (unclosed or named_denominator):
+        return None
+    joined = f"{line} {continuation}"
+    try:
+        equation_to_structure(joined)
+    except ValueError:
+        return None
+    return joined
+
+
 def layout_equations(page_text):
     """Return editable candidates and a copy of the layout with recognised fractions joined."""
     lines = (page_text or "").splitlines()
@@ -158,7 +181,7 @@ def layout_equations(page_text):
         below = lines[index + 1]
         if "=" not in raw or not below.strip():
             continue
-        joined = _inline_product_fraction(raw, below) or _stacked_fraction(raw, below)
+        joined = _join_wrapped_equation(raw, below) or _inline_product_fraction(raw, below) or _stacked_fraction(raw, below)
         if not joined:
             continue
         output[index] = additional[index] = _relative_change(joined, lines[max(0, index - 5):index]) or joined

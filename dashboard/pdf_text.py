@@ -2,6 +2,7 @@
 
 import re
 from bisect import bisect_right
+from collections import namedtuple
 
 
 BULLET = re.compile(r"^[\u2022\u25cf\u25aa\u25e6\u2023\u25a0\ufffd*]\s*(.+)$|^[-\u2013]\s+(.+)$")
@@ -145,3 +146,81 @@ def worked_inputs(lines):
         value = "".join(match["value"].split()).lower()
         inputs[key] = (label, value)
     return inputs
+
+SpacedTable = namedtuple("SpacedTable", "start end kind columns rows")
+
+
+def spaced_tables(lines):
+    """Read study tables whose visual rows are separated by blank lines."""
+    for start, raw in enumerate(lines):
+        header = segments(raw)
+        if not 2 <= len(header) <= 6 or header[0][0] > 4:
+            continue
+        starts = [position for position, _ in header]
+        columns = [text for _, text in header]
+        first = columns[0].casefold()
+        labels = " ".join(columns[1:]).casefold()
+        if first == "question" and re.search(r"\b(answer|skill|marks?)\b", labels):
+            kind = "quiz"
+        elif re.fullmatch(r"classify by|basis of comparison|dimension", first) and len(columns) == 3:
+            kind = "axis"
+        elif re.fullmatch(r"feature|criterion|criteria|metric|characteristic", first) and len(columns) >= 3:
+            kind = "features"
+        elif len(columns) == 2 and re.match(r"^(?:benefits|advantages|reasons|pros)\b", first) and re.search(r"\b(?:costs|risks|drawbacks|limitations|cons)\b", labels):
+            kind = "pros_cons"
+        elif len(columns) == 2 and re.fullmatch(r"(?:contract|technical|key) terms?", first):
+            kind = "terms"
+        elif len(columns) >= 3 and (
+            re.search(r"\b(?:trade-offs?|limitations?|advantages?|drawbacks?)\b", labels)
+            or first == "listing"
+        ):
+            kind = "options"
+        else:
+            continue
+
+        def cells(raw):
+            parts = segments(raw)
+            if not parts or any(min(abs(pos - origin) for origin in starts) > 2 for pos, _ in parts):
+                return None
+            return aligned_cells(raw, starts[1:])
+
+        index = start + 1
+        if index < len(lines) and lines[index].strip():
+            tail = cells(lines[index])
+            if not tail or sum(bool(value) for value in tail) != 1 or index + 1 >= len(lines) or lines[index + 1].strip():
+                continue
+            for col, value in enumerate(tail):
+                if value:
+                    columns[col] += " " + value
+            index += 1
+        if index >= len(lines) or lines[index].strip():
+            continue
+        rows, current = [], None
+        end = start + 1
+        for line_index in range(index + 1, min(len(lines), start + 85)):
+            raw_line = lines[line_index]
+            if not raw_line.strip():
+                if current:
+                    rows.append(current)
+                    current = None
+                continue
+            row = cells(raw_line)
+            if row is None or (current is None and not all(row)):
+                break
+            if current is None:
+                current = row
+            else:
+                current = [" ".join(filter(None, (left, right))) for left, right in zip(current, row)]
+            end = line_index + 1
+        if current:
+            rows.append(current)
+        if len(rows) >= 2:
+            yield SpacedTable(start, end, kind, columns, rows)
+
+
+def without_tables(lines, tables):
+    """Keep source line indices while excluding table text from prose heuristics."""
+    result = list(lines)
+    for table in tables:
+        result[table.start:table.end] = [""] * (table.end - table.start)
+    return result

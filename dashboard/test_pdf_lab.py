@@ -592,6 +592,59 @@ class StructuredDetectionTests(SimpleTestCase):
         self.assertEqual([row["name"] for row in found[0]["rows"]], ["Density", "Melting Point"])
 
 
+    def test_spaced_revision_tables_keep_names_and_wrapped_rows(self):
+        page = (
+            "Market classification\n"
+            "Classify by       One market                         Other market\n\n"
+            "Term              Money market: short-term loans     Capital market: long-term funding\n"
+            "                  that mature quickly.               through shares and bonds.\n\n"
+            "Who receives      Primary: the issuer receives       Secondary: the seller receives\n"
+            "cash              the proceeds.                     the proceeds.\n\n"
+            "SPAC: a listed acquisition company. Seasoned offering: further equity from a listed company."
+        )
+        cards = find_definition_candidates(page, 1)
+        self.assertCountEqual([card["term"] for card in cards], [
+            "Money market", "Capital market", "Primary", "Secondary", "SPAC", "Seasoned offering",
+        ])
+        self.assertIn("through shares and bonds.", cards[1]["definition"])
+        pairs = find_comparison_candidates(page, 1)
+        self.assertEqual([pair["columns"] for pair in pairs], [
+            ["Money market", "Capital market"], ["Primary", "Secondary"],
+        ])
+        self.assertEqual(pairs[1]["rows"][0]["name"], "Who receives cash")
+
+    def test_numbered_quiz_calculations_use_their_headings_and_keep_results(self):
+        page = (
+            "Pricing methods\n"
+            "From cost to final price\n\n"
+            " 1. Q4 · Cost. 20 × 5 = 100.\n"
+            " 2. Q4 · Markup. 100 × 0.20 = 20.\n"
+            " 3. Q5 · Materials. 10 × 4 = 40.\n"
+            " 4. Q5 · Total. 40 + 30 = 70.\n\n"
+            "Amount                   Year 1\n"
+            "Costs                    50"
+        )
+        steps = find_step_candidates(page, 2)
+        self.assertEqual([card["title"] for card in steps], [
+            "From cost to final price (Q4)", "From cost to final price (Q5)",
+        ])
+        self.assertEqual(steps[1]["steps"][-1], {"text": "Total", "description": "40 + 30 = 70."})
+        self.assertEqual(find_list_candidates(page, 2), [])
+
+    def test_formula_continuations_keep_the_full_denominator_and_brackets(self):
+        page = (
+            "  Adjusted price = (Total value of old stock + Total value of new stock) / Total shares\n"
+            "  after issue\n\n"
+            "  Value per unit = (Market price - Subscription price) / (1 + New shares\n"
+            "  / Old shares)\n"
+        )
+        formulas = find_formula_candidates(page, 3)
+        self.assertEqual([card["equation"] for card in formulas], [
+            "Adjusted price = (Total value of old stock + Total value of new stock) / Total shares after issue",
+            "Value per unit = (Market price - Subscription price) / (1 + New shares / Old shares)",
+        ])
+
+
 class PdfImageOcrLimitTests(SimpleTestCase):
     class ImageCollection:
         def __init__(self, images):

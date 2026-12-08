@@ -7,13 +7,13 @@ structured study material. Every result remains a draft for human review.
 
 import re
 from decimal import Decimal
-from itertools import combinations
+from itertools import combinations, groupby
 
 from .pdf_text import (
     CALLOUT, FURNITURE, GLOSSARY_MEANING_HEADERS, GLOSSARY_TERM_HEADERS, ORDINAL,
     QUESTION, SECTION, aligned_cells as _comparison_cells, bullet_text,
     clean as _clean, exercise_context, is_non_instructional_page,
-    segments as _segments, short_heading, taught_heading,
+    segments as _segments, short_heading, spaced_tables, taught_heading, without_tables,
 )
 
 
@@ -34,7 +34,7 @@ COMPARISON_HEADING = re.compile(
 ONLY_NUMBER = re.compile(r"^(\d{1,2})[.)]?$", re.I)
 ACTION = re.compile(
     r"^(?:add|adjust|analy[sz]e|apply|assess|calculate|check|choose|collect|compare|compute|"
-    r"confirm|create|decide|define|determine|divide|estimate|evaluate|find|formulate|gather|"
+    r"confirm|create|decide|define|determine|divide|estimate|evaluate|find|formulate|gather|grow|start|"
     r"identify|interpret|list|measure|monitor|multiply|record|research|review|select|"
     r"specify|subtract|sum|test|use|verify|weigh|borrow|invest|conduct|commission|"
     r"perform|run|heat|cool|rinse|mix|wash|dry|prepare|remove|repeat|replace|store|wait|offset|identify)\b", re.I,
@@ -247,7 +247,13 @@ def find_list_candidates(page_text, page_number):
     lines = (page_text or "").splitlines()
     if is_non_instructional_page(lines) or _is_question_page(lines):
         return []
-    found = []
+    tables = list(spaced_tables(lines))
+    found = [
+        _candidate(title, page_number, items=[_entry(row[col]) for row in table.rows])
+        for table in tables if table.kind == "pros_cons"
+        for col, title in enumerate(table.columns)
+    ]
+    lines = without_tables(lines, tables)
     runs = list(_list_runs(lines))
     runs.extend(
         (index + 1, entries, None)
@@ -255,6 +261,8 @@ def find_list_candidates(page_text, page_number):
         if len(entries := _indented_list(lines, index)) >= 2
     )
     for start, entries, number in sorted(runs):
+        if number is not None and _worked_numbered_run(lines, start):
+            continue
         section, topic, label = _list_context(lines, start)
         if (
             len(entries) < 2 or label and _is_furniture(label)
@@ -509,6 +517,44 @@ def _complement_examples(lines):
             yield match["label"].strip().capitalize(), base, rate, after
 
 
+def _worked_numbered_run(lines, start):
+    """Keep a contiguous numbered calculation and its indented explanations."""
+    if start >= len(lines):
+        return []
+    first = ORDINAL.fullmatch(_clean(lines[start]))
+    if not first or int(first[2]) != 1:
+        return []
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    chunks = []
+    for raw in lines[start:]:
+        text = _clean(raw)
+        if not text or len(_segments(raw)) != 1 or _is_furniture(text):
+            break
+        if match := ORDINAL.fullmatch(text):
+            if int(match[2]) != len(chunks) + 1 or len(chunks) >= MAX_ITEMS:
+                break
+            chunks.append(match[3])
+        elif chunks and len(raw) - len(raw.lstrip()) > indent:
+            chunks[-1] += " " + text
+        else:
+            break
+    numeric = re.compile(r"[×÷≈]|\d\s*%|(?:=|[+*/])\s*[-−]?[A-Z]?\d")
+    if len(chunks) < 2 or sum(bool(numeric.search(chunk)) for chunk in chunks) < 2:
+        return []
+    steps = []
+    for chunk in chunks:
+        question = re.match(r"^(Q\d+)\s*[·:.-]\s*", chunk, re.I)
+        if question:
+            chunk = chunk[question.end():]
+        label, sep, body = chunk.partition(". ")
+        if sep and len(label.split()) <= 8 and not numeric.search(label):
+            steps.append({"text": label[:255], "description": body[:500]})
+        else:
+            steps.append(_entry(chunk))
+        steps[-1]["question"] = question[1] if question else ""
+    return steps
+
+
 def find_step_candidates(page_text, page_number, *, normalised_lines=None):
     """Keep actionable sequences and step tables apart from numbered lists."""
     lines = (page_text or "").splitlines()
@@ -516,6 +562,7 @@ def find_step_candidates(page_text, page_number, *, normalised_lines=None):
         return []
     found = []
     step_lines = normalised_lines if normalised_lines is not None else lines
+    worked_lines = without_tables(lines, spaced_tables(lines))
     for index, raw in enumerate(lines):
         if _step_table_header(raw):
             table = _table_step_candidate(lines, index, page_number)
@@ -530,7 +577,8 @@ def find_step_candidates(page_text, page_number, *, normalised_lines=None):
         previous = [_clean(line) for line in lines[:index] if line.strip() and not _is_furniture(line)]
         if number > 1 and previous:
             continue
-        steps = _collect_numbered_steps(step_lines, index)
+        worked = _worked_numbered_run(worked_lines, index)
+        steps = worked or _collect_numbered_steps(step_lines, index)
         if number > 1:
             if len(steps) >= 2 and all(ACTION.match(step["text"]) for step in steps):
                 found.append(_candidate(
@@ -555,9 +603,19 @@ def find_step_candidates(page_text, page_number, *, normalised_lines=None):
             title = f"{asset.group(1).capitalize()}: {steps[-1]['text']}"
         elif title == "Worked procedure" or title.casefold().startswith("using "):
             title = steps[-1]["text"] if steps else title
-        if _sequence_is_procedure(
-            [step["text"] for step in steps], title, explicit_labels=bool(first.group(1)),
-        ):
+        if worked:
+            title = next((taught_heading(line) for line in reversed(previous)
+                          if line[0].isupper() and not re.search(r"[.!?]\s", line)
+                          and taught_heading(line)), title)
+            groups = [(question, list(entries)) for question, entries in groupby(steps, key=lambda step: step["question"])]
+            for step in steps:
+                step.pop("question")
+            if len(groups) > 1 and all(question and len(group) >= 2 for question, group in groups):
+                found.extend(_candidate(f"{title} ({question})", page_number, steps=group)
+                             for question, group in groups)
+            else:
+                found.append(_candidate(title, page_number, steps=steps))
+        elif _sequence_is_procedure([step["text"] for step in steps], title, explicit_labels=bool(first.group(1))):
             found.append(_candidate(title, page_number, steps=steps))
     _, solution = exercise_context(lines)
     if solution and not found:
@@ -606,7 +664,18 @@ def find_note_candidates(page_text, page_number):
     lines = (page_text or "").splitlines()
     if is_non_instructional_page(lines) or _is_question_page(lines):
         return []
-    found = []
+    tables = list(spaced_tables(lines))
+    found = [
+        _candidate(row[0], page_number, content=row[1])
+        for table in tables if table.kind == "terms" for row in table.rows
+    ]
+    found.extend(
+        _candidate(f"Quiz {row[0]}", page_number, content=f"{row[1]}. {row[2]}")
+        for table in tables if table.kind == "quiz" and len(table.columns) == 3
+        and table.columns[1].casefold() == "answer"
+        for row in table.rows if re.match(r"^\d", row[0])
+    )
+    lines = without_tables(lines, tables)
     current_topic, local_topic = "", ""
     _, solution = exercise_context(lines)
     grouped = {}
@@ -615,11 +684,32 @@ def find_note_candidates(page_text, page_number):
         line = _clean(raw)
         if not line:
             continue
+        if len(_segments(raw)) > 1 or _is_furniture(line):
+            continue
         context, previous = previous, line
         topic = SECTION.fullmatch(line)
         if topic:
             current_topic, local_topic = topic.group(1), ""
             continue
+        outcome = re.match(r"^Answer [A-H][.:]\s+(.+)", line)
+        if outcome:
+            content = _note_body(lines, index + 1, outcome[1])
+            question = next((_clean(raw) for raw in reversed(lines[:index])
+                             if re.match(r"^Q(?:uestion\s+)?\d+\s*[·:.-]", _clean(raw), re.I)), "")
+            found.append(_candidate(question or local_topic or current_topic or "Worked answer", page_number, content=content))
+            continue
+        example = re.fullmatch(r"(.{3,65}?)\s+(?:example|case)[.:]?\s*(.*)", line, re.I)
+        if example and re.fullmatch(r"[A-Z][\w'-]*(?: [\w'-]+){0,3}", example[1]):
+            content = _note_body(lines, index + 1, example[2])
+            if re.search(r"\d", content) and len(content) >= 45:
+                found.append(_candidate(f"{example[1]} worked example", page_number, content=content))
+                continue
+        labelled_case = re.fullmatch(r"([A-Za-z][\w /'-]{2,40})\s+·\s+([A-Z][\w &'-]{2,35})", line)
+        if labelled_case and not re.match(r"^(?:section|chapter|quiz|learning unit)", line, re.I):
+            content = _note_body(lines, index + 1)
+            if len(content) >= 60 and re.search(r"\d", content):
+                found.append(_candidate(f"{labelled_case[2]} - {labelled_case[1]}", page_number, content=content))
+                continue
         if context.casefold().startswith("question:") and line.casefold().startswith("answer:"):
             answer = _note_body(lines, index + 1, line.split(":", 1)[1].strip())
             if answer:
@@ -658,7 +748,7 @@ def find_note_candidates(page_text, page_number):
                 if solution and (result := re.match(r"^therefore,\s*(.{5,90}?)\s*=", content, re.I)):
                     title = result.group(1).strip().capitalize()
                 found.append(_candidate(title, page_number, content=content))
-        elif not _is_boundary(line) and (topic := taught_heading(line)):
+        elif not ORDINAL.fullmatch(line) and not _is_boundary(line) and (topic := taught_heading(line)):
             if not re.match(r"^questions?\s*\d+", topic, re.I):
                 local_topic = topic
     for topic, parts in grouped.items():
@@ -1290,6 +1380,35 @@ def _subsection_comparisons(lines, page_number):
                          rows=[{"name": "Description", "cells": [first[2], second[2]]}])
 
 
+def _spaced_comparisons(tables, page_number):
+    for table in tables:
+        if table.kind == "features":
+            entries = [
+                (header, {row[0]: row[index] for row in table.rows})
+                for index, header in enumerate(table.columns[1:], 1)
+            ]
+            yield from _pairs("Feature comparison", entries, page_number)
+        elif table.kind == "axis":
+            for label, left, right in table.rows:
+                concepts = [value.split(":", 1) for value in (left, right)]
+                if all(len(parts) == 2 and 2 <= len(parts[0]) <= 65 for parts in concepts):
+                    yield _candidate(
+                        f"{concepts[0][0]} vs {concepts[1][0]}", page_number,
+                        columns=[parts[0].strip() for parts in concepts],
+                        rows=[{"name": label, "cells": [parts[1].strip() for parts in concepts]}],
+                    )
+        elif table.kind == "options":
+            entries = [(row[0], dict(zip(table.columns[1:], row[1:]))) for row in table.rows[:6]]
+            yield from _pairs(table.columns[0], entries, page_number)
+        elif table.kind == "pros_cons":
+            yield _candidate(
+                f"{table.columns[0]} and {table.columns[1]}", page_number, columns=table.columns,
+                rows=[{"name": "Considerations", "cells": [
+                    "\\n".join(row[col] for row in table.rows) for col in range(2)
+                ]}],
+            )
+
+
 def find_comparison_candidates(layout_text, page_number):
     """Find aligned three-column tables and paired 'versus' explanations."""
     lines = (layout_text or "").splitlines()
@@ -1298,6 +1417,9 @@ def find_comparison_candidates(layout_text, page_number):
     found = list(_period_comparisons(lines, page_number))
     if _is_question_page(lines):
         return found
+    tables = list(spaced_tables(lines))
+    found.extend(_spaced_comparisons(tables, page_number))
+    lines = without_tables(lines, tables)
     found.extend(_text_comparisons(lines, page_number))
     found.extend(_worked_outcome_comparisons(lines, page_number))
     found.extend(_layout_comparisons(lines, page_number))

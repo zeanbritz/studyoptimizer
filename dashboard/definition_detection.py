@@ -5,7 +5,7 @@ import re
 from .pdf_text import (
     CALLOUT, GLOSSARY_MEANING_HEADERS, GLOSSARY_TERM_HEADERS, METADATA, ORDINAL,
     VERBAL_GLOSS, aligned_cells, bullet_text, exercise_context,
-    is_non_instructional_page, segments, short_heading, taught_heading,
+    is_non_instructional_page, segments, short_heading, spaced_tables, taught_heading, without_tables,
 )
 
 
@@ -25,7 +25,7 @@ EXCLUDED_TERMS = re.compile(
     r"^(?:example|exercise|chapter|figure|table|page|summary|note|tip|"
     r"question|answer|learning outcome|the|this|these|those|it|we|they|when|a|an|"
     r"(?:goal|scenario|case|option|recommendation)\s+\d+|"
-    r"presenter|date|instructor|what matters|implication|step|exam (?:tip|point)|"
+    r"presenter|date|scope|source coverage|instructor|what matters|implication|step|exam (?:tip|point)|"
     r"tl;?dr|interpretation|exam trap|first pass|second pass|third pass|final pass|"
     r"return not)\b",
     re.I,
@@ -262,12 +262,33 @@ def _extend_body(body, lines, start):
     return body, consumed
 
 
+INLINE_TERM = re.compile(r"(?<=[.!?])\s+(?=[A-Z][\w()'-]*(?:[ -][\w()'-]+){0,5}:\s)")
+
+
+def _split_inline_entries(raw):
+    """Expose separate terms from short glossary-style paragraphs."""
+    if len(segments(raw)) != 1 or "=" in raw or bullet_text(raw.strip()):
+        return [raw]
+    lead = _clean(raw)
+    if _split_entry(lead) and INLINE_TERM.search(lead):
+        return INLINE_TERM.split(lead)
+    return [raw]
+
+
 def find_definition_candidates(page_text, page_number):
     """Return candidates, never authoritative definitions or database writes."""
     raw_lines = (page_text or "").splitlines()
     if is_non_instructional_page(raw_lines):
         return []
     candidates = _table_definition_candidates(raw_lines, page_number)
+    tables = list(spaced_tables(raw_lines))
+    raw_lines = without_tables(raw_lines, tables)
+    # Keep line structure while joining wrapped glossary paragraphs containing
+    # two or more distinct labelled entries.
+    expanded = []
+    for raw in raw_lines:
+        expanded.extend(_split_inline_entries(raw))
+    raw_lines = expanded
     question, solution = exercise_context(raw_lines)
     if question and not solution:
         return candidates
@@ -284,6 +305,14 @@ def find_definition_candidates(page_text, page_number):
             candidates.append({
                 "term": term, "definition": body, "page": page_number, "confidence": confidence,
             })
+
+    for table in tables:
+        if table.kind == "axis":
+            for _, *fields in table.rows:
+                for field in fields:
+                    if ":" in field:
+                        term, meaning = field.split(":", 1)
+                        add(term.strip(), meaning.strip(), "strong")
 
     index = 0
     while index < len(lines):
@@ -342,6 +371,12 @@ def find_definition_candidates(page_text, page_number):
         if entry:
             term, body, colon = entry
             body, consumed = _extend_body(body, remaining, 0)
+            parts = INLINE_TERM.split(body)
+            if len(parts) > 1:
+                body = parts[0]
+                for part in parts[1:]:
+                    if inline := _split_entry(part):
+                        add(inline[0], inline[1], "strong")
             if _valid_definition(body):
                 add(term, body, "strong" if labelled or colon else "possible")
                 index += consumed
