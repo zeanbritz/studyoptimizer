@@ -14,8 +14,10 @@ class WebRuntimeTests(SimpleTestCase):
     def test_worker_defaults_off_and_requires_explicit_flag(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertFalse(web_runtime.worker_requested())
-        with patch.dict(os.environ, {"PAYSTACK_LIVE_ENABLED": "True"}):
+        with patch.dict(os.environ, {"PAYSTACK_LIVE_ENABLED": "True"}, clear=True):
             self.assertTrue(web_runtime.worker_requested())
+        with patch.dict(os.environ, {"PAYSTACK_WATCH_ENABLED": "true"}, clear=True):
+            self.assertFalse(web_runtime.worker_requested())
 
     def test_web_command_keeps_hosting_port_and_existing_tuning(self):
         with patch.dict(os.environ, {"PORT": "8080", "WEB_CONCURRENCY": "3"}):
@@ -72,3 +74,6 @@ class WebRuntimeTests(SimpleTestCase):
             commands = supervise.call_args.args[0]
             self.assertEqual(len(commands), 2)
             self.assertIn("process_paystack_live_events", commands[0])
+        with patch.dict(os.environ, {"PAYSTACK_LIVE_ENABLED": "True", "PAYSTACK_WATCH_ENABLED": "false"}):
+            web_runtime.main()
+            self.assertEqual(supervise.call_args.args[0], [web_runtime.web_command()])

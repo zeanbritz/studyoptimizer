@@ -1,8 +1,8 @@
-"""Run web + durable billing worker in the existing container, not web threads.
+"""Run the website and, when enabled, the live billing worker.
 
-If either child exits unexpectedly the container exits non-zero, letting the
+If a required child exits unexpectedly the container exits non-zero, letting the
 hosting platform restart it. Workers can overlap during deploys: row locks and
-payment identities prevent double application. No extra Railway service needed.
+payment identities prevent double application.
 """
 
 import os
@@ -10,6 +10,8 @@ import signal
 import subprocess
 import sys
 import threading
+
+from .env import env_bool
 
 
 def web_command():
@@ -24,7 +26,7 @@ def web_command():
 
 
 def worker_requested():
-    return os.getenv("PAYSTACK_LIVE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return env_bool("PAYSTACK_LIVE_ENABLED") and env_bool("PAYSTACK_WATCH_ENABLED", default=True)
 
 
 def supervise(commands, stopped):

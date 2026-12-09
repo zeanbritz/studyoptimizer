@@ -117,6 +117,24 @@ class LiveCheckoutTests(TestCase):
         self.verify.return_value = self.successful(payment)
         return verify_live_checkout(user=self.user, reference=payment.reference)
 
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_signed_checkout_payment_grants_access_without_return_or_worker(self):
+        payment = self.start()
+        self.verify.return_value = charge = self.successful(payment)
+        self.client.logout()
+        url = reverse("paystack_live_webhook")
+        # Differently serialized copies still identify one payment.
+        for indent in (None, 2):
+            body = json.dumps({"event": "charge.success", "data": charge}, indent=indent).encode()
+            signature = hmac.new(LIVE["PAYSTACK_LIVE_SECRET_KEY"].encode(), body, hashlib.sha512).hexdigest()
+            response = self.client.post(url, body, content_type="application/json", secure=True,
+                                        HTTP_X_PAYSTACK_SIGNATURE=signature)
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(get_study_tier(self.user), "grow")
+        self.assertEqual(StudyMembership.objects.count(), 1)
+        self.assertEqual(StudyPayment.objects.filter(status="succeeded").count(), 1)
+        self.verify.assert_called_once_with(payment.reference)
+
     def test_server_sets_price_mode_plan_callback_and_card_channel(self):
         payment = self.start()
         payload = self.initialize.call_args.args[0]

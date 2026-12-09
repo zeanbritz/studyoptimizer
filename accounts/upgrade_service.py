@@ -318,15 +318,16 @@ def process_upgrade_change(change_id):
     if change.state != "settling" or (change.next_attempt_at and change.next_attempt_at > timezone.now()):
         return change
     try:
-        stop_previous_upgrade_subscription(client, change)
         with transaction.atomic():
             get_user_model().objects.select_for_update().get(pk=change.user_id)
-            change = StudyPlanChange.objects.select_for_update().select_related("payment", "previous_payment").get(pk=change.pk)
-            if change.state != "settling":
+            change = StudyPlanChange.objects.select_for_update().select_related("previous_payment").get(pk=change.pk)
+            if change.state != "settling" or (change.next_attempt_at and change.next_attempt_at > timezone.now()):
                 return change
             _upgrade_scope(change)
-            change.old_stopped_at = timezone.now()
-            change.save(update_fields=["old_stopped_at", "updated_at"])
+            if change.old_stopped_at is None:
+                stop_previous_upgrade_subscription(client, change)
+                change.old_stopped_at = timezone.now()
+                change.save(update_fields=["old_stopped_at", "updated_at"])
         # GET verification may be repeated; financial submission belongs only to
         # refund_service, which persists submission intent before its POST.
         completed_refund = StudyRefund.objects.filter(
@@ -361,6 +362,13 @@ def process_upgrade_change(change_id):
         return _defer_change(change, "upgrade_provider_confirmation_pending")
     except IntegrityError:
         return _defer_change(change, "upgrade_identity_conflict", attention=True)
+
+
+def settle_verified_upgrade(payment):
+    change_id = StudyPlanChange.objects.filter(
+        payment=payment, kind="upgrade", state="settling",
+    ).values_list("pk", flat=True).first()
+    return process_upgrade_change(change_id) if change_id is not None else None
 
 
 def process_upgrade_batch(limit=5):

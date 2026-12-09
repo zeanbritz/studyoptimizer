@@ -1,6 +1,7 @@
 """Authenticated production checkout; HMAC notifications have their own route."""
 
 from django.contrib import messages
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.http import Http404
 from django.shortcuts import redirect
@@ -63,6 +64,10 @@ def live_checkout_return(request):
             else:
                 messages.info(request, "This checkout was replaced. Please use the latest checkout from Pricing or Profile, not the old payment link.")
         elif payment.status == StudyPayment.Status.SUCCEEDED:
+            if not settings.PAYSTACK_WATCH_ENABLED:
+                from .upgrade_service import settle_verified_upgrade
+
+                settle_verified_upgrade(payment)
             messages.success(request, "Payment verified. Your paid plan is ready.")
         elif payment.status in {StudyPayment.Status.FAILED, StudyPayment.Status.ABANDONED}:
             messages.warning(request, "Payment was not completed. Your access has not changed.")

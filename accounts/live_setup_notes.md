@@ -1,5 +1,37 @@
 # StudiGarden production payments
 
+## Sleeping Railway web service
+
+Keep `PAYSTACK_LIVE_ENABLED=True` and the existing checkout, refunds and
+plan-change settings. `PAYSTACK_WATCH_ENABLED` defaults to true. Set it to
+false on the web service and enable Railway Serverless when the scheduled
+commands below are ready. Keep the web start command `python -m config.web_runtime`.
+The guidance below about keeping the web service awake applies to watch mode.
+
+The public live webhook records each signed, sanitized notification before
+processing it. A retryable result returns HTTP 503 so Paystack redelivers it.
+Checkout and verified renewal payments update access from that request;
+renewals still require the signed invoice update and canonical payment
+verification. Keep the live invoice and subscription events enabled in
+Paystack. Unrelated live and test events must never grant access.
+
+Run these as separate, short-lived Railway cron services using the same code,
+live billing configuration and database as the web service. Their start
+commands should invoke Django directly.
+
+- `python manage.py process_paystack_live_events --once --skip-refunds`
+  every five minutes (`*/5 * * * *`). This recovers saved receipts if a
+  redelivery is missed and advances deferred or scheduled plan changes.
+- `python manage.py process_daily_refunds` daily (for example,
+  `0 6 * * *` UTC, 08:00 South African time). Each run handles all currently
+  due live refunds, including plan-change and discarded-checkout refunds.
+  Requests waiting on Paystack can advance on the next scheduled run.
+
+The cron services use the database and Paystack directly. They do not call the
+public web service. Frequent external uptime pings to the web service can keep
+it awake. A cold-start failure can cause a Paystack redelivery before the
+receipt is saved.
+
 Status: implementation prepared; real keys, real plans, public webhook delivery,
 and the final live payment/cancellation check still need configuration. No
 credentials or flags have been set by this code change. All live flags default off.

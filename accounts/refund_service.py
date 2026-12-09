@@ -395,7 +395,9 @@ def process_refund_batch(limit=5):
         status=Status.ATTENTION, paystack_refund_id__isnull=True,
     ).filter(Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=timezone.now()))
     outcomes = []
-    for refund_id in list(due.order_by("requested_at", "pk").values_list("pk", flat=True)[:limit]):
+    # Take a snapshot so a request that remains due gets at most one pass.
+    ids = list(due.order_by("requested_at", "pk").values_list("pk", flat=True)[:limit])
+    for refund_id in ids:
         try:
             refund = process_live_refund(refund_id)
         except DatabaseError:

@@ -1,5 +1,8 @@
 """Upgrade settlement with a stateful fake provider. Real network is forbidden."""
 
+import hashlib
+import hmac
+import json
 from copy import deepcopy
 from datetime import timedelta
 import io
@@ -9,6 +12,7 @@ from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import RequestFactory, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from .access import get_study_tier
@@ -155,6 +159,23 @@ class UpgradeSettlementTests(TestCase):
         self.create_refund.assert_not_called()
         self.assertFalse(StudyRefund.objects.exists())
         self.network.assert_not_called()
+
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_upgrade_webhook_settles_previous_plan_and_queues_credit_without_worker(self):
+        payment = self.start()
+        paid_at = timezone.now()
+        self.charges[payment.reference] = charge = self.charge(payment, paid_at, 202)
+        body = json.dumps({"event": "charge.success", "data": charge}).encode()
+        signature = hmac.new(CHANGE_SETTINGS["PAYSTACK_LIVE_SECRET_KEY"].encode(), body, hashlib.sha512).hexdigest()
+        for _ in range(2):
+            response = self.client.post(reverse("paystack_live_webhook"), body, content_type="application/json",
+                                        secure=True, HTTP_HOST="studigarden.com", HTTP_X_PAYSTACK_SIGNATURE=signature)
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(get_study_tier(self.user), "bloom")
+        self.assertEqual(StudyPlanChange.objects.get(payment=payment).state, "applied")
+        self.disable.assert_called_once()
+        self.assertEqual(StudyRefund.objects.get(payment=self.old).reason, "upgrade")
+        self.create_refund.assert_not_called()
 
     def test_checkout_saves_canonical_period_and_server_selected_price(self):
         payment = self.start()

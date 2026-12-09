@@ -1,6 +1,7 @@
 """Owned, expiring confirmations for plan changes; GET requests are read-only."""
 
 from django.contrib import messages
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.http import Http404
@@ -9,7 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from .downgrade_cancellation import request_schedule_cancellation
-from .downgrade_service import request_live_downgrade
+from .downgrade_service import process_downgrade_change, request_live_downgrade
 from .live_checkout_views import _require_live
 from .models import StudyPayment, StudyPlanChange
 from .payment_service import CheckoutNotAllowed
@@ -20,7 +21,7 @@ from .plan_changes import (
 from .plan_controls import can_keep_current
 from .plans import STUDY_PLANS
 from .upgrade_service import prepare_live_upgrade
-from .reactivation_service import prepare_live_restart, request_live_resume
+from .reactivation_service import prepare_live_restart, process_reactivation_change, request_live_resume
 
 
 SALT = "studigarden.plan-confirmation.v1"
@@ -63,10 +64,14 @@ def change_live_plan(request, tier):
                     response["Referrer-Policy"] = "no-referrer"
                     return response
             elif quote.kind == "resume":
-                request_live_resume(user=request.user, tier=tier, expected_quote=saved)
+                change = request_live_resume(user=request.user, tier=tier, expected_quote=saved)
+                if not settings.PAYSTACK_WATCH_ENABLED:
+                    process_reactivation_change(change.pk)
                 messages.info(request, "Your renewal-resumption request is saved. We are confirming the existing price and next debit date. No additional paid month has been granted or charged by this request.")
             else:
-                request_live_downgrade(user=request.user, tier=tier, expected_quote=saved)
+                change = request_live_downgrade(user=request.user, tier=tier, expected_quote=saved)
+                if not settings.PAYSTACK_WATCH_ENABLED:
+                    process_downgrade_change(change.pk)
                 messages.info(request, "Your plan-change request is saved. Profile will show when the renewal change is confirmed. Your already-paid access is unchanged.")
             return redirect("my_plan")
     except (CheckoutNotAllowed, PaystackError) as exc:
@@ -103,6 +108,8 @@ def cancel_scheduled_plan(request, change_id):
             )
             if result is None:
                 raise CheckoutNotAllowed("This change has already taken effect. Review your current plan in Profile.")
+            if not settings.PAYSTACK_WATCH_ENABLED:
+                process_downgrade_change(result.pk)
             messages.info(request, "Your request is saved. We are confirming the billing changes with Paystack. Check Profile for the result; already-paid access is unchanged.")
             return redirect("my_plan")
     except (CheckoutNotAllowed, PaystackError) as exc:

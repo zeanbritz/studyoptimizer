@@ -1,7 +1,6 @@
-"""Capture authenticated notifications into separate TEST and LIVE inboxes.
+"""Capture signed notifications and process committed live receipts.
 
 https://paystack.com/docs/payments/webhooks/#verify-event-origin
-No provider API calls, raw payload storage, or entitlement changes happen here.
 """
 
 import hashlib
@@ -20,8 +19,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
+from .live_receipts import process_live_receipt
 from .models import PaystackWebhookReceipt, StudyPayment
 from .paystack_client import test_checkout_enabled, live_billing_enabled
+from .subscription_webhooks import TERMINAL_STATES
 
 
 MAX_WEBHOOK_BYTES = 256 * 1024
@@ -135,6 +136,7 @@ def paystack_test_webhook(request):
 
 
 @csrf_exempt
+@transaction.non_atomic_requests
 @never_cache
 @require_POST
 def paystack_live_webhook(request):
@@ -189,11 +191,21 @@ def _receive_webhook(request, mode, key):
         return JsonResponse({"received": True, "ignored": True, "membership_updates": False})
     try:
         with transaction.atomic():
-            _, created = PaystackWebhookReceipt.objects.get_or_create(
+            receipt, created = PaystackWebhookReceipt.objects.get_or_create(
                 mode=mode, payload_sha256=hashlib.sha256(body).hexdigest(),
                 defaults={"event_type": event_type, "snapshot": snapshot},
             )
     except DatabaseError:
         # Do not acknowledge a notification that was not durably recorded.
         return HttpResponse(status=503)
+    if mode == "live":
+        # Process outside the receipt transaction so timeouts and crashes leave
+        # a saved receipt. Paystack redelivers until we acknowledge with 200.
+        try:
+            receipt = process_live_receipt(receipt.pk, receipt.event_type)
+        except DatabaseError:
+            return HttpResponse(status=503)
+        if receipt.processing_status not in TERMINAL_STATES:
+            return HttpResponse(status=503)
+        return JsonResponse({"received": True, "duplicate": not created})
     return JsonResponse({"received": True, "duplicate": not created, "membership_updates": False})

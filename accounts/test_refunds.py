@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
@@ -109,6 +111,32 @@ class RefundTests(TestCase):
         self.assertEqual(self.member.status, "non_renewing")
         self.assertEqual(get_study_tier(self.user), "grow")
         self.assertEqual(self.member.paid_until, _one_month_after(self.paid_at))
+
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_daily_command_processes_all_due_refunds_once(self):
+        refund = self.request()
+        for i in range(7):
+            payment = StudyPayment.objects.create(
+                user=self.user, mode="live", tier="grow", plan="monthly", expected_amount_cents=3500,
+            )
+            # These lack payment proof and must never submit a refund.
+            StudyRefund.objects.create(
+                user=self.user, payment=payment, reason="discarded_checkout", amount_cents=3500,
+                next_attempt_at=timezone.now() + timedelta(days=1) if i == 6 else None,
+            )
+        output = StringIO()
+        call_command("process_daily_refunds", stdout=output)
+        self.assertIn("Refund requests processed: 7", output.getvalue())
+        refund.refresh_from_db()
+        self.assertEqual(refund.status, "processing")
+        self.create.assert_called_once()
+        self.provider_refund["status"] = "processed"
+        StudyRefund.objects.filter(pk=refund.pk).update(next_attempt_at=None)
+        call_command("process_daily_refunds", stdout=StringIO())
+        refund.refresh_from_db()
+        self.assertEqual(refund.status, "completed")
+        self.assertEqual(get_study_tier(self.user), "free")
+        self.create.assert_called_once()
 
     def test_completed_refund_returns_to_free_without_deleting_material(self):
         from learning.models import Subject

@@ -7,17 +7,10 @@ from pathlib import Path
 
 import dj_database_url
 
+from .env import env_bool
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-
-def env_bool(name, default=False):
-    value = os.getenv(name)
-
-    if value is None:
-        return default
-
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def env_list(name, default=""):
@@ -277,6 +270,7 @@ PAYSTACK_TEST_CALLBACK_BASE_URL = os.getenv(
 
 # Keep billing updates running if only new sales are paused. Both default off.
 PAYSTACK_LIVE_ENABLED = env_bool("PAYSTACK_LIVE_ENABLED", default=False)
+PAYSTACK_WATCH_ENABLED = env_bool("PAYSTACK_WATCH_ENABLED", default=True)
 PAYSTACK_LIVE_CHECKOUT_ENABLED = env_bool("PAYSTACK_LIVE_CHECKOUT_ENABLED", default=False)
 PAYSTACK_LIVE_REFUNDS_ENABLED = env_bool("PAYSTACK_LIVE_REFUNDS_ENABLED", default=False)
 PAYSTACK_LIVE_PLAN_CHANGES_ENABLED = env_bool("PAYSTACK_LIVE_PLAN_CHANGES_ENABLED", default=False)

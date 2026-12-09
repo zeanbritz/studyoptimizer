@@ -150,7 +150,7 @@ def process_plan_change_invoice(receipt, client, subscription):
         receipt = PaystackWebhookReceipt.objects.select_for_update().get(pk=receipt.pk)
         if not _due(receipt):
             return receipt
-        change = StudyPlanChange.objects.select_for_update().select_related("previous_payment", "payment").get(pk=change.pk)
+        change = StudyPlanChange.objects.select_for_update().select_related("previous_payment").get(pk=change.pk)
         member = StudyMembership.objects.select_for_update().get(user_id=user.pk)
         first_refund = StudyRefund.objects.filter(user=user, mode="live", reason="first_payment").exclude(
             status__in=("completed", "ineligible"),

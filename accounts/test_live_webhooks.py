@@ -10,6 +10,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import DatabaseError
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -84,18 +85,55 @@ class LiveWebhookTests(TestCase):
         return self.client.post(reverse("paystack_live_webhook"), raw, content_type="application/json",
                                 HTTP_X_PAYSTACK_SIGNATURE=signature, secure=True, **extra)
 
-    def test_live_signature_is_captured_without_network_or_immediate_access(self):
-        response = self.signed_post()
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.signed_post().json()["duplicate"], True)
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_signed_renewal_is_processed_with_watch_off_and_redelivery_is_idempotent(self):
+        self.assertEqual(self.signed_post().status_code, 200)
+        duplicate = self.signed_post()
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertTrue(duplicate.json()["duplicate"])
         receipt = PaystackWebhookReceipt.objects.get()
-        self.assertEqual((receipt.mode, receipt.processing_status), ("live", "received"))
+        self.assertEqual((receipt.mode, receipt.processing_status), ("live", "processed"))
         self.assertNotIn("privateToken", json.dumps(receipt.snapshot))
         self.assertNotIn("privateCard", json.dumps(receipt.snapshot))
-        self.assertEqual(get_study_tier(self.user), "free")
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.paid_until, self.end)
+        self.assertEqual(get_study_tier(self.user), "grow")
+        self.assertEqual(StudyPayment.objects.filter(source="renewal").count(), 1)
         self.network.assert_not_called()
-        self.fetch.assert_not_called()
-        self.verify.assert_not_called()
+        self.fetch.assert_called_once()
+        self.verify.assert_called_once()
+
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_redelivery_retries_saved_receipt_after_provider_recovers(self):
+        def fail_after_save(*args):
+            self.assertTrue(PaystackWebhookReceipt.objects.filter(processing_status="received").exists())
+            raise PaystackError("Temporary provider failure")
+
+        self.fetch.side_effect = fail_after_save
+        self.assertEqual(self.signed_post().status_code, 503)
+        receipt = PaystackWebhookReceipt.objects.get()
+        self.assertEqual(receipt.processing_status, "retry")
+        self.assertEqual(receipt.last_result, "provider_unavailable")
+        self.assertEqual(get_study_tier(self.user), "free")
+        self.fetch.side_effect = None
+        self.assertEqual(self.signed_post().status_code, 503)
+        self.fetch.assert_called_once()
+        with patch("django.utils.timezone.now", return_value=receipt.next_attempt_at + timedelta(seconds=1)):
+            response = self.signed_post()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["duplicate"])
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.processing_status, "processed")
+        self.assertEqual(get_study_tier(self.user), "grow")
+        self.verify.assert_called_once()
+
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_database_failure_after_save_leaves_receipt_for_redelivery(self):
+        with patch("accounts.live_receipts.process_live_payment_receipt", side_effect=DatabaseError):
+            self.assertEqual(self.signed_post().status_code, 503)
+        self.assertEqual(PaystackWebhookReceipt.objects.get().processing_status, "received")
+        self.assertEqual(self.signed_post().status_code, 200)
+        self.assertEqual(get_study_tier(self.user), "grow")
 
     def test_test_key_or_signed_test_domain_cannot_enter_live_inbox(self):
         self.assertEqual(self.signed_post(key=LIVE["PAYSTACK_TEST_SECRET_KEY"]).status_code, 403)
@@ -233,9 +271,18 @@ class LiveWebhookTests(TestCase):
         self.assertEqual(result.processing_status, "retry")
         self.assertEqual(StudyPayment.objects.count(), 1)
 
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_one_shot_recovery_processes_backlog_and_leaves_refunds_for_daily_run(self):
+        receipt = self.receipt()
+        with patch("accounts.management.commands.process_paystack_live_events.process_refund_batch") as refunds:
+            call_command("process_paystack_live_events", once=True, skip_refunds=True, stdout=io.StringIO())
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.last_result, "renewal_verified")
+        refunds.assert_not_called()
+
     def test_one_unexpected_event_error_is_held_for_review_without_crashing_worker(self):
         receipt = self.receipt()
-        with patch("accounts.management.commands.process_paystack_live_events.process_live_payment_receipt",
+        with patch("accounts.live_receipts.process_live_payment_receipt",
                    side_effect=ValueError("Untrusted provider text must not be stored")):
             self.assertEqual(process_batch(), [(receipt.pk, "retry", "processor_error")])
         receipt.refresh_from_db()

@@ -79,6 +79,21 @@ class PlanControlsTests(TestCase):
         self.f.create.assert_not_called()
         self.f.disable.assert_not_called()
 
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_downgrade_and_schedule_cancellation_run_without_worker(self):
+        self.post(self.url(), self.consent())
+        change = StudyPlanChange.objects.get(user=self.user)
+        self.assertEqual((change.state, change.to_subscription_code), ("scheduled", "SUB_lower"))
+        self.assertEqual(get_study_tier(self.user), "bloom")
+        self.f.create.assert_called_once()
+
+        url = reverse("cancel_scheduled_plan", args=[change.pk])
+        self.post(url, {**self.consent(url), "action": "stop"})
+        change.refresh_from_db()
+        self.assertEqual(change.state, "cancelled")
+        self.assertEqual(self.f.subscriptions["SUB_lower"]["status"], "non-renewing")
+        self.assertEqual(get_study_tier(self.user), "bloom")
+
     def test_free_confirmation_authorises_no_new_debit(self):
         url = self.url("free")
         response = self.get(url)

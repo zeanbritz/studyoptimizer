@@ -1,4 +1,4 @@
-"""Mode-isolated billing reconciliation; all Paystack requests are GETs.
+"""Mode-isolated reconciliation of Paystack payments and renewals.
 
 An unknown charge alone is not proof of a subscription renewal. Require its
 signed invoice, the subscription's current invoice, and transaction verification.
@@ -8,6 +8,7 @@ Only absolute, validated invoice periods grant access, never arrival order.
 import re
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -262,6 +263,12 @@ def _charge_receipt(receipt):
         return _finish(receipt.pk, State.PROCESSED, "discarded_payment_refund_queued")
     if payment.status != "succeeded":
         raise _Retry("transaction_not_successful")
+    if receipt.mode == "live" and not settings.PAYSTACK_WATCH_ENABLED:
+        from .upgrade_service import settle_verified_upgrade
+
+        change = settle_verified_upgrade(payment)
+        if change and change.state == "settling":
+            raise _Retry("upgrade_settlement_pending")
     return _finish(receipt.pk, State.PROCESSED, "checkout_verified")
 
 

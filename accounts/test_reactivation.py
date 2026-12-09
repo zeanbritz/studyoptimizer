@@ -94,6 +94,15 @@ class ReactivationTests(TestCase):
         self.f.initialize.assert_not_called()
         self.assertEqual(StudyPayment.objects.count(), 1)
 
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_resume_confirmation_reactivates_without_worker(self):
+        self.assertEqual(self.post_confirmation("grow").status_code, 302)
+        change = StudyPlanChange.objects.get(user=self.user)
+        self.assertEqual((change.state, change.last_result), ("applied", "renewals_resumed"))
+        self.enable.assert_called_once()
+        self.member.refresh_from_db()
+        self.assertEqual((self.member.status, self.member.paid_until), ("active", self.end))
+
     def test_worker_resumes_exact_existing_subscription_and_preserves_paid_time(self):
         result = self.process(self.resume())
         self.assertEqual((result.state, result.last_result), ("applied", "renewals_resumed"))

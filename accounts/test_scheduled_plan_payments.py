@@ -1,14 +1,17 @@
 """Scheduled debits, cancellation and retired-charge refunds; fake provider only."""
 
+import hashlib
+import hmac
+import io
+import json
 from copy import deepcopy
 from datetime import timedelta
-import hashlib
-import io
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import RequestFactory, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from . import test_downgrade_scheduling as fixtures
@@ -124,6 +127,26 @@ class ScheduledPlanPaymentTests(TestCase):
         self.assertEqual((change.state, change.payment.source, change.payment.tier), ("applied", "renewal", "grow"))
         self.assertEqual(StudyPayment.objects.count(), 2)
         self.assertFalse(StudyRefund.objects.exists())
+
+    @override_settings(PAYSTACK_WATCH_ENABLED=False)
+    def test_signed_first_downgrade_debit_applies_scheduled_tier_without_worker(self):
+        self.process(self.request())
+        with self.clock():
+            snapshot = self.invoice()
+            invoice = self.subscriptions["SUB_lower"]["most_recent_invoice"]
+            body = json.dumps({"event": "invoice.update", "data": {
+                **invoice, "subscription_code": "SUB_lower",
+                "transaction": self.charges[snapshot["transaction_reference"]],
+            }}).encode()
+            signature = hmac.new(CHANGE_SETTINGS["PAYSTACK_LIVE_SECRET_KEY"].encode(), body, hashlib.sha512).hexdigest()
+            response = self.client.post(
+                reverse("paystack_live_webhook"), body, content_type="application/json",
+                secure=True, HTTP_HOST="studigarden.com", HTTP_X_PAYSTACK_SIGNATURE=signature,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(StudyPlanChange.objects.get(user=self.user).state, "applied")
+        self.member.refresh_from_db()
+        self.assertEqual((self.member.tier, self.member.paid_until), ("grow", _one_month_after(self.end)))
 
     def test_subscription_metadata_does_not_switch_tier_or_grant_time(self):
         self.process(self.request())
